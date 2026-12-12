@@ -5,6 +5,16 @@
 #include <filesystem>
 #include <string>
 
+// Silent-aim output paths, named after the reference client's Method dropdown. The numbers are the
+// values stored in the ini, so the order below is also the on-disk order and the combo order.
+enum SilentMethod : int {
+    kSilentLegacy = 0,
+    kSilentExperimental = 1,
+    kSilentRedirection = 2,
+    kSilentForcedMagicBullet = 3,
+    kSilentMethodCount = 4,
+};
+
 struct Config {
     std::wstring processName = L"RobloxPlayerBeta.exe";
     int menuKey = VK_NEXT;  // Page Down
@@ -121,12 +131,15 @@ struct Config {
     // Probability (1..100) that silent aim applies to a click. 100 = every shot. Rolled once per
     // left click in the silent writer thread; the mouse and camera modes never roll it.
     int aimHitChance = 100;
-    // Silent aim output (aimMode 2 only).
-    //  0 = MouseService.MousePosition: only the point the client turns into Mouse.Hit / a viewport
-    //      ray is written, so the camera and the view never move.
-    //  1 = camera CFrame fallback: the view turns for the 12 ms window. Use when the client does
-    //      not expose a MouseService.
-    int silentMethod = 0;
+    // Silent aim output (aimMode 2 only). The four names are the ones the reference client shows;
+    // each maps to a distinct write path, and a method whose path is not proven on this build says
+    // so instead of writing somewhere guessed.
+    //  kSilentLegacy           = MouseService.MousePosition at the dumped offset only.
+    //  kSilentExperimental     = the same field, located at runtime (dump first, then a scan of the
+    //                            service object), plus a readback liveness probe.
+    //  kSilentRedirection      = click-time camera CFrame redirect (the view turns for the window).
+    //  kSilentForcedMagicBullet= the tool-shot CFrame; not resolved on this build, issues no writes.
+    int silentMethod = kSilentLegacy;
     // When set, silent aim only pins while the aim key is held (extra safety for games where a
     // stray shot while idling would be noticed). Off by default: silent aim fires with LMB alone.
     bool silentRequireKey = false;

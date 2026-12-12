@@ -326,21 +326,35 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     // thread so a 50 % setting means half the shots are aimed and the rest leave the barrel where
     // the player pointed it. The mouse and camera modes never roll it.
     if (config.aimMode == 2) {
-        // Silent aim leaves the camera and the visible crosshair alone. The aim point is published
-        // where the client reads its shot direction from and kept there while a target is held, so
-        // it is already correct at the instant the player clicks.
+        // Silent aim leaves the camera and the visible crosshair alone. Each method below is a
+        // different place the shot is taken from, and a method whose target is not proven on this
+        // build refuses out loud instead of writing into a guessed field.
         CameraRelease(game);
-        // The mouse path needs MouseService. When the client does not expose it, doing nothing would
-        // look like silent aim is broken, so the camera flash is used and the state line says so.
+        const int method = std::clamp(config.silentMethod, 0, kSilentMethodCount - 1);
         const bool mousePathMissing = game.MouseServiceAddress() == 0;
-        if (config.silentMethod != 0 || mousePathMissing) {
-            // Camera flash fallback: only arms on a fresh click, because it is not invisible.
+
+        if (method == kSilentForcedMagicBullet) {
+            // The reference client's fourth method forces the tool's MagicBullet CFrame - the value
+            // a projectile weapon copies its shot from. This build exposes no verified location
+            // for it, so the method is selectable but inert, and the state line says why.
+            SilentDisarm(game, true);
+            g_state = "silent: magic bullet not resolved";
+            m_silentNote =
+                "Forced Magic-Bullet needs the tool's MagicBullet CFrame, which this build has no "
+                "verified location for; nothing is written. Select Experimental to redirect.";
+            return;
+        }
+
+        if (method == kSilentRedirection) {
+            // Redirection turns the view for the duration of the click instead of moving the point
+            // the shot is taken from. Click-triggered and visibly not silent, which is why it is a
+            // separate method instead of a fallback.
             SilentDisarm(game, true);
             const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
             const bool click = lmb && !m_lmbWasDown;
             m_lmbWasDown = lmb;
             if (!click) {
-                g_state = lmb ? "silent: camera flash held" : "silent: ready";
+                g_state = lmb ? "silent: redirection held" : "silent: redirection ready";
                 return;
             }
             if (!RollChancePercent(config.aimHitChance)) {
@@ -350,13 +364,24 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
             if (!SilentCameraShot(game, bestPoint)) return;
             m_silentWindows.fetch_add(1, std::memory_order_relaxed);
             static char flashBuffer[128];
-            std::snprintf(flashBuffer, sizeof(flashBuffer), "silent flash %s (%.0f px)%s",
-                          best->name.c_str(), bestDistance,
-                          mousePathMissing ? " - no MouseService on this client" : "");
+            std::snprintf(flashBuffer, sizeof(flashBuffer), "redirected shot %s (%.0f px)",
+                          best->name.c_str(), bestDistance);
             g_state = flashBuffer;
             return;
         }
+
         m_lmbWasDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if (mousePathMissing) {
+            // Both mouse-position methods read and write MouseService. Without it there is nothing
+            // to pin, and quietly switching to the visible redirection would contradict the method
+            // the user picked, so the refusal is reported instead.
+            SilentDisarm(game, true);
+            g_state = "silent: MouseService not resolved";
+            m_silentNote =
+                "MouseService is not in the DataModel child list yet; the mouse-position methods "
+                "write nothing until it resolves. Redirection does not need it.";
+            return;
+        }
         if (!game.CanWrite()) {
             SilentDisarm(game, true);
             g_state = "silent: no write access";
@@ -369,14 +394,19 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
         }
         m_silentReal[0] = cursorX;
         m_silentReal[1] = cursorY;
-        if (!SilentArm(game, width, height, cursorX, cursorY, bestPoint, config.aimHitChance))
+        // Experimental is the only method allowed to scan for MousePosition. Legacy writes the
+        // dumped offset or nothing, which is what "legacy" means when the reference tool's field
+        // layout differs from this client's.
+        if (!SilentArm(game, width, height, cursorX, cursorY, bestPoint, config.aimHitChance,
+                       method == kSilentExperimental))
             return;
-        static char silentBuffer[112];
+        static char silentBuffer[128];
         const int clickResult = m_silentClickResult.load(std::memory_order_relaxed);
         const char* verdict = clickResult < 0 ? ", no click yet"
                               : clickResult == 0 ? ", last click left alone (chance)"
                                                  : "";
-        std::snprintf(silentBuffer, sizeof(silentBuffer), "silent pinning %s (%.0f px)%s",
+        std::snprintf(silentBuffer, sizeof(silentBuffer), "silent %s pinning %s (%.0f px)%s",
+                      method == kSilentExperimental ? "experimental" : "legacy",
                       best->name.c_str(), bestDistance, verdict);
         g_state = silentBuffer;
         return;
@@ -911,7 +941,7 @@ bool Aimbot::RollChancePercent(int chance) {
 // address is revalidated before the restore) and on shutdown. Nothing stays written between ticks.
 
 bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, float cursorY,
-                       const Vec3& point, int chance) {
+                       const Vec3& point, int chance, bool allowScan) {
     const uintptr_t service = game.MouseServiceAddress();
     if (service == 0) {
         g_state = "silent: MouseService not resolved";
@@ -937,8 +967,11 @@ bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, flo
     // until a field has been shown to hold the cursor, because (0, 0) passes every plausibility
     // check and writing screen points into an unrelated field is the most likely way to corrupt
     // the service.
-    if (m_silentService != service) {
+    // The resolved offset belongs to one service object AND one method: switching between Legacy
+    // and Experimental has to resolve again, because the two permit different findings.
+    if (m_silentService != service || m_silentScanAllowed != allowScan) {
         m_silentService = service;
+        m_silentScanAllowed = allowScan;
         m_silentOffset.store(0, std::memory_order_relaxed);
         m_silentFieldDead.store(false, std::memory_order_relaxed);
         m_silentMismatchAt = -1.0;
@@ -954,6 +987,22 @@ bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, flo
         float probe[2]{0.0f, 0.0f};
         const bool dumpedHoldsCursor = game.ReadBytes(service + resolved, probe, sizeof(probe)) &&
                                        TracksCursor(probe, cursorX, cursorY);
+        if (!dumpedHoldsCursor && !allowScan) {
+            // Legacy: the dumped offset is the only field it may write. If the cursor is not there,
+            // the build moved the field and this method cannot aim - say so instead of scanning.
+            m_silentMismatchAt = nowSeconds;
+            g_state = "silent: legacy field is not the cursor";
+            static char legacyNote[256];
+            std::snprintf(legacyNote, sizeof(legacyNote),
+                          "Legacy writes only MouseService+0x%llX, which holds %.0f, %.0f while the "
+                          "cursor is at %.0f, %.0f - nothing was written. Experimental locates the "
+                          "field at runtime.",
+                          static_cast<unsigned long long>(RbxOffsets::MouseServiceMousePosition),
+                          static_cast<double>(probe[0]), static_cast<double>(probe[1]),
+                          static_cast<double>(cursorX), static_cast<double>(cursorY));
+            m_silentNote = legacyNote;
+            return false;
+        }
         if (!dumpedHoldsCursor) {
             uintptr_t found = 0;
             if (FindCursorField(game, service, cursorX, cursorY, found)) {

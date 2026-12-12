@@ -86,7 +86,7 @@ now; none of the names were invented on our side.
 | Fly Method | `Velocity`, `Position` | `Movement::Tick`, `Config::flyMethod`, FLY panel combo |
 | Timer Manipulation Method | `Steps`, `Multiply` | not implemented (needs a scheduler step write) |
 | Aimbot Aim Type / Type | `Mouse`, `Camera Teleport` | camera write path exists as `aimMode 1`; no "Camera Teleport" variant |
-| Silent Aim Method | `Experimental` | two working methods: `mouse position` (MouseService `+0xBC`) and `camera flash` (12 ms CFrame write) |
+| Silent Aim Method | `Legacy`, `Experimental`, `Redirection`, `Forced Magic-Bullet` (screenshot of the panel, 12 Dec) | `Legacy` = MouseService.MousePosition at the dumped offset only; `Experimental` = same field located at runtime plus liveness probe; `Redirection` = click-time camera CFrame write (12 ms, view turns); `Forced Magic-Bullet` = selectable, inert: the tool's MagicBullet CFrame has no verified location on this build |
 | Hitbox Expander Type | `Old` | one implementation, no Type switch |
 | Target Method (hovering) | `Closest To Mouse` | target selection is closest-to-cursor already |
 | Watermark Style | `Single Row` | single-row watermark only |

@@ -1781,11 +1781,13 @@ void App::DrawAimbotPanel() {
     // Silent-aim only: the chance is rolled once per click, not per target, so a percentage means
     // "this share of my shots gets aimed" and the mouse/camera modes are never affected.
     if (m_config.aimMode == 2) {
-        static const char* const kSilentMethods[] = {"mouse position (camera never moves)",
-                                                     "camera flash (12 ms, view turns)"};
-        int method = std::clamp(m_config.silentMethod, 0, 1);
+        // Method names as the reference client lists them. Rows 0-2 are wired to real write paths;
+        // the fourth is selectable but reports that its target is not resolved on this build.
+        static const char* const kSilentMethods[kSilentMethodCount] = {
+            "Legacy", "Experimental", "Redirection", "Forced Magic-Bullet"};
+        int method = std::clamp(m_config.silentMethod, 0, static_cast<int>(kSilentMethodCount) - 1);
         if (ImGui::BeginCombo("##silent_method", kSilentMethods[method])) {
-            for (int index = 0; index < 2; ++index) {
+            for (int index = 0; index < kSilentMethodCount; ++index) {
                 if (ImGui::Selectable(kSilentMethods[index], index == method)) {
                     m_config.silentMethod = index;
                     method = index;
@@ -1795,6 +1797,31 @@ void App::DrawAimbotPanel() {
         }
         ImGui::SameLine();
         ImGui::TextDisabled("method");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        switch (method) {
+            case kSilentLegacy:
+                ImGui::TextWrapped("Legacy writes MouseService.MousePosition at the dumped offset "
+                                   "only. If that field does not hold the cursor on this build it "
+                                   "refuses rather than scanning.");
+                break;
+            case kSilentExperimental:
+                ImGui::TextWrapped("Experimental pins the same field but locates it at runtime "
+                                   "(dumped offset, then a scan for the pair that holds the "
+                                   "cursor). This is the method to use when Legacy refuses.");
+                break;
+            case kSilentRedirection:
+                ImGui::TextWrapped("Redirection writes the camera CFrame for 12 ms around the "
+                                   "click. The shot is redirected, the view visibly turns, and "
+                                   "MouseService is not needed.");
+                break;
+            default:
+                ImGui::TextColored(kWarn,
+                                   "Forced Magic-Bullet forces the tool's MagicBullet CFrame. This "
+                                   "build has no verified location for it, so this method issues "
+                                   "no writes. Use Experimental.");
+                break;
+        }
+        ImGui::PopStyleColor();
 
         float chance = static_cast<float>(m_config.aimHitChance);
         if (VoltSliderFloat("Silent hit chance", &chance, 1.0f, 100.0f, "%.0f %%")) {
@@ -1803,11 +1830,12 @@ void App::DrawAimbotPanel() {
         VoltToggle("Only while aiming (hold the aim key)", &m_config.silentRequireKey);
         Row("Silent windows", kGood, Fmt("%lu applied", m_aimbot.SilentWindows()).c_str());
         Row("Silent state", kGood, m_aimbot.SilentNote());
-        if (m_config.silentMethod == 0 && m_game.MouseServiceAddress() == 0) {
+        if ((m_config.silentMethod == kSilentLegacy ||
+             m_config.silentMethod == kSilentExperimental) &&
+            m_game.MouseServiceAddress() == 0) {
             ImGui::TextColored(kWarn,
-                               "MouseService is not resolved on this client yet; silent aim stays "
-                               "idle until it is. Switch to the camera flash method if this build "
-                               "does not expose it.");
+                               "MouseService is not resolved on this client yet; both mouse-position "
+                               "methods write nothing until it is. Redirection does not need it.");
         }
     }
     VoltToggle("FOV circle", &m_config.aimFovCircle);

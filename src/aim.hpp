@@ -102,20 +102,28 @@ private:
     void CameraRelease(Game& game);
     void CameraWriterLoop();
 
-    // Silent aim.
-    //   * method 0: MouseService.MousePosition is pinned to the target's screen point while a
-    //     target is in the FOV, i.e. *before* the click, because the client samples that field
-    //     when the shot is fired. The camera and the cursor are never touched, so the view does
-    //     not move. The writer thread re-pins at ~1 kHz and rolls the per-click hit chance itself,
-    //     so a failed roll is undone within one frame of the click instead of one UI tick later.
-    //   * method 1: camera flash fallback, only for clients where MouseService does not resolve.
-    //     It writes the aimed CFrame for 12 ms; the view visibly turns, so it is not silent.
+    // Silent aim. Four output paths, named after the reference client's Method dropdown:
+    //   * Legacy: MouseService.MousePosition at the dumped offset only. Pinned to the target's
+    //     screen point before the click, because the client samples that field when the shot fires.
+    //     The camera and the cursor are never touched, so the view does not move. If the dumped
+    //     offset does not hold the cursor, this method refuses and says so.
+    //   * Experimental: the same field, located at runtime (dumped offset first, then a scan of the
+    //     service for the pair that holds the cursor) with a readback liveness probe. The writer
+    //     thread re-pins while a target is held and rolls the per-click hit chance itself, so a
+    //     failed roll is undone within one frame of the click instead of one UI tick later.
+    //   * Redirection: writes the aimed camera CFrame for 12 ms around the click. The view visibly
+    //     turns, so it is not silent; it is the only path that does not need MouseService.
+    //   * Forced Magic-Bullet: the tool's MagicBullet CFrame. Not resolved on this build, so the
+    //     method issues no writes and reports the gap.
     // `cursorX`/`cursorY` are the player's real cursor in client pixels. They are what the
     // MousePosition field is checked against before anything is written: a field that does not
     // hold the cursor is not MousePosition on this build, and writing screen points into it is
     // both useless and the most likely way to corrupt the service.
+    // `allowScan` is the Experimental method: when the dumped MousePosition offset does not hold the
+    // cursor, the service object is scanned for the pair that does. Legacy passes false and writes
+    // the dumped offset or nothing.
     bool SilentArm(Game& game, float width, float height, float cursorX, float cursorY,
-                   const Vec3& point, int chance);
+                   const Vec3& point, int chance, bool allowScan);
     bool SilentCameraShot(Game& game, const Vec3& point);
     // Stops pinning and puts the real mouse position back. Safe to call when not armed.
     void SilentDisarm(Game& game, bool writeBack);
@@ -179,6 +187,7 @@ private:
     // whose layout moved still gets a working pin instead of writing into the wrong field.
     std::atomic<uintptr_t> m_silentOffset{0};
     uintptr_t m_silentService = 0;  // service object the offset above was resolved against
+    bool m_silentScanAllowed = false;  // method the offset above was resolved under
     std::atomic<unsigned long> m_silentWindows{0};
     HWND m_window = nullptr;  // last window Tick ran for, used to restore the real mouse position
 

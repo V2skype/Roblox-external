@@ -144,7 +144,10 @@ void Config::Load(const std::filesystem::path& path) {
         } else if (key == "aim_hit_chance") {
             try { aimHitChance = std::clamp(std::stoi(value, nullptr, 0), 1, 100); } catch (...) {}
         } else if (key == "silent_method") {
-            try { silentMethod = std::clamp(std::stoi(value, nullptr, 0), 0, 1); } catch (...) {}
+            try {
+                silentMethod =
+                    std::clamp(std::stoi(value, nullptr, 0), 0, kSilentMethodCount - 1);
+            } catch (...) {}
         } else if (key == "silent_require_key") {
             silentRequireKey = ParseBool(value);
         } else if (key == "aim_key") {
