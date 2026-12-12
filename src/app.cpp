@@ -3044,7 +3044,8 @@ std::string App::BuildDiagnostics() {
            << (m_config.figurePath.empty() ? std::string("(bundled)")
                                            : Narrow(m_config.figurePath))
            << " resolved " << Narrow(Figure::ResolvePath(m_config.figurePath))
-           << " texture " << (m_figure.Texture() != 0 ? "loaded" : "missing")
+           << " image " << (m_overlay.Device() == nullptr ? "not decoded (no D3D device in this mode)"
+                                                          : (m_figure.Texture() != 0 ? "loaded" : "failed"))
            << " size " << m_figure.Width() << "x" << m_figure.Height();
     if (!m_figure.Error().empty()) report << " error " << m_figure.Error();
     report << "\n";
