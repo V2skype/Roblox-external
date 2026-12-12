@@ -1815,10 +1815,10 @@ void App::DrawAimbotPanel() {
                                    "MouseService is not needed.");
                 break;
             default:
-                ImGui::TextColored(kWarn,
-                                   "Forced Magic-Bullet forces the tool's MagicBullet CFrame. This "
-                                   "build has no verified location for it, so this method issues "
-                                   "no writes. Use Experimental.");
+                ImGui::TextWrapped("Forced Magic-Bullet pins the camera's own viewport point, the "
+                                   "other place the client turns into a shot ray. The field is "
+                                   "located at runtime and only written once it decodes to your "
+                                   "cursor; MouseService is not needed.");
                 break;
         }
         ImGui::PopStyleColor();
@@ -1835,7 +1835,8 @@ void App::DrawAimbotPanel() {
             m_game.MouseServiceAddress() == 0) {
             ImGui::TextColored(kWarn,
                                "MouseService is not resolved on this client yet; both mouse-position "
-                               "methods write nothing until it is. Redirection does not need it.");
+                               "methods write nothing until it is. Redirection and Forced Magic-Bullet "
+                               "do not need it.");
         }
     }
     VoltToggle("FOV circle", &m_config.aimFovCircle);
@@ -2986,6 +2987,45 @@ std::string App::BuildDiagnostics() {
                               screenLike ? "(screen)" : "");
             }
             if (swept == 0) report << " (every Vector2 in 0x00..0x200 is zero)";
+            report << "\n";
+            // InputObject: the object published externals write MousePosition into. Reported with
+            // its own +0xBC value so one run shows whether the cursor lives there instead of on
+            // the service.
+            const uintptr_t input = m_game.MouseInputObject();
+            report << "input object : 0x" << std::hex << input << std::dec;
+            if (input == 0) {
+                report << " (both InputObject slots are null or implausible)\n";
+            } else {
+                float pair[2]{};
+                if (m_game.ReadBytes(input + RbxOffsets::MouseServiceMousePosition, pair,
+                                     sizeof(pair))) {
+                    report << Fmt(" MousePosition %.1f, %.1f", pair[0], pair[1]);
+                } else {
+                    report << " (MousePosition unreadable)";
+                }
+                report << "\n";
+            }
+        }
+        // Forced Magic-Bullet: the camera viewport point, reported raw so the next run shows
+        // whether the published packed layout is what this build holds.
+        if (game.camera != 0) {
+            const uintptr_t at =
+                game.camera + RbxOffsets::CameraViewport + RbxOffsets::CameraViewportPoint;
+            uint32_t word = 0;
+            float pair[2]{};
+            unsigned char raw[8]{};
+            report << "viewport pt  :";
+            if (m_game.ReadBytes(at, raw, sizeof(raw))) {
+                std::memcpy(&word, raw, sizeof(word));
+                std::memcpy(pair, raw, sizeof(pair));
+                report << Fmt(" 0x%08X packed %.0f,%.0f", static_cast<unsigned>(word),
+                              static_cast<double>(word & 0xFFFFu),
+                              static_cast<double>((word >> 16) & 0xFFFFu));
+                report << Fmt(" vector %.1f,%.1f", static_cast<double>(pair[0]),
+                              static_cast<double>(pair[1]));
+            } else {
+                report << " unreadable";
+            }
             report << "\n";
         }
         if (game.camera != 0) {

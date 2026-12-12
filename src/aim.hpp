@@ -124,6 +124,11 @@ private:
     // the dumped offset or nothing.
     bool SilentArm(Game& game, float width, float height, float cursorX, float cursorY,
                    const Vec3& point, int chance, bool allowScan);
+    // Forced Magic-Bullet: the camera's viewport point, the other published place the client
+    // reads a shot point from. Same discipline as SilentArm - the field is only written after the
+    // bytes there have been shown to decode to the live cursor.
+    bool SilentViewportArm(Game& game, float width, float height, float cursorX, float cursorY,
+                           const Vec3& point, int chance);
     bool SilentCameraShot(Game& game, const Vec3& point);
     // Stops pinning and puts the real mouse position back. Safe to call when not armed.
     void SilentDisarm(Game& game, bool writeBack);
@@ -151,16 +156,22 @@ private:
     struct SilentWrite {
         std::mutex mutex;
         bool active = false;
-        uintptr_t address = 0;
+        uintptr_t base = 0;     // object the field belongs to (MouseService, its InputObject, camera)
+        uintptr_t address = 0;  // base + offset, the exact bytes written
+        bool camera = false;    // the base is the camera object, not MouseService / its InputObject
+        int kind = 0;           // 0 = two floats, 1 = packed uint16 pair
         float value[2]{};
         float restore[2]{};
         int chance = 100;
     };
 
-    // State of the MouseService pin. `saved` is the pair the client held before the first write,
-    // so a release restores exactly what the player's real cursor produced.
+    // State of the pin. `saved` is the pair the client held before the first write, so a release
+    // restores exactly what the player's real cursor produced.
     bool m_silentMouseActive = false;
     uintptr_t m_silentMouseAddress = 0;
+    uintptr_t m_silentBase = 0;   // object m_silentMouseAddress belongs to
+    bool m_silentCamera = false;  // that object is the camera (Forced Magic-Bullet)
+    int m_silentKind = 0;         // encoding at that address: 0 floats, 1 packed pair
     float m_silentMouseSaved[2]{};
     // The player's real cursor in client pixels, refreshed every Tick. A click that the hit chance
     // suppresses is put back to this value rather than to the position the pin was armed from, so
@@ -188,6 +199,10 @@ private:
     std::atomic<uintptr_t> m_silentOffset{0};
     uintptr_t m_silentService = 0;  // service object the offset above was resolved against
     bool m_silentScanAllowed = false;  // method the offset above was resolved under
+    // Forced Magic-Bullet: camera object and offset the viewport point was found at.
+    uintptr_t m_viewFieldCamera = 0;
+    uintptr_t m_viewFieldOffset = 0;
+    double m_viewMismatchAt = -1.0;
     std::atomic<unsigned long> m_silentWindows{0};
     HWND m_window = nullptr;  // last window Tick ran for, used to restore the real mouse position
 

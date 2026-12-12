@@ -1770,6 +1770,43 @@ bool Game::MouseServiceIsLive() const {
     return ReadClassName(m_mouseService, className) && className == "MouseService";
 }
 
+uintptr_t Game::MouseInputObject() const {
+    if (m_mouseService == 0) return 0;
+    const double now = static_cast<double>(GetTickCount64()) * 0.001;
+    if (m_mouseInputAt >= 0.0 && now - m_mouseInputAt < 0.1) return m_mouseInput;
+    m_mouseInputAt = now;
+    m_mouseInput = 0;
+    // Two slots are published for this pointer; the primary is used unless it is null. A candidate
+    // is accepted only when it is a canonical, aligned pointer that is not inside the service
+    // itself, so a shifted layout cannot make us write into the service's own bytes.
+    for (const uintptr_t slot : {RbxOffsets::MouseServiceInputObject,
+                                 RbxOffsets::MouseServiceInputObject2}) {
+        uintptr_t candidate = 0;
+        if (!Read(m_mouseService + slot, candidate)) continue;
+        if (candidate < 0x10000ull || candidate > 0x00007FFFFFFFFFFFull) continue;
+        if ((candidate & 0x7) != 0) continue;
+        if (candidate >= m_mouseService && candidate < m_mouseService + 0x1000) continue;
+        m_mouseInput = candidate;
+        break;
+    }
+    return m_mouseInput;
+}
+
+bool Game::MouseInputObjectIsLive() const {
+    if (m_mouseService == 0) return false;
+    if (!MouseServiceIsLive()) return false;
+    const uintptr_t cached = MouseInputObject();
+    if (cached == 0) return false;
+    // Re-read the slot without the cache window: the object is only live while the service still
+    // points at it, and a re-created MouseService swaps the pointer.
+    uintptr_t current = 0;
+    if (!Read(m_mouseService + RbxOffsets::MouseServiceInputObject, current) ||
+        (current < 0x10000ull || current > 0x00007FFFFFFFFFFFull) || (current & 0x7) != 0) {
+        if (!Read(m_mouseService + RbxOffsets::MouseServiceInputObject2, current)) return false;
+    }
+    return current == cached;
+}
+
 bool Game::PrimitiveIsLive(uintptr_t primitive, uintptr_t* owner) const {
     if (primitive < 0x10000ull || primitive > 0x00007FFFFFFFFFFFull) return false;
     uintptr_t part = 0;
@@ -1870,6 +1907,14 @@ bool Game::LightingStillCurrent() const {
     return m_writeLightingOk;
 }
 
+bool Game::InputObjectStillCurrent() const {
+    const double now = static_cast<double>(GetTickCount64()) * 0.001;
+    if (m_writeInputAt >= 0.0 && now - m_writeInputAt < 0.1) return m_writeInputOk;
+    m_writeInputAt = now;
+    m_writeInputOk = MouseInputObjectIsLive();
+    return m_writeInputOk;
+}
+
 bool Game::MouseServiceStillCurrent() const {
     // Same freshness budget as Lighting: the class-name read is a handful of ReadProcessMemory
     // calls and the silent writer runs at kilohertz, so it is cached briefly rather than per write.
@@ -1887,9 +1932,15 @@ bool Game::WriteAddressAllowed(WriteTag tag, uintptr_t address, std::size_t size
         case WriteTag::Camera:
             return WithinObject(m_status.camera, 0x400, address, size) && CameraStillCurrent();
         case WriteTag::Silent:
+            // Three legitimate targets: the camera (redirection), the service itself (the dumped
+            // MousePosition), and the service's InputObject (where published externals write the
+            // cursor). The input-object case re-proves the owner pointer on every write, so a
+            // service that swapped or freed its InputObject cannot take a write into freed memory.
             return (WithinObject(m_status.camera, 0x400, address, size) && CameraStillCurrent()) ||
                    (WithinObject(m_mouseService, 0x100, address, size) &&
-                    MouseServiceStillCurrent());
+                    MouseServiceStillCurrent()) ||
+                   (WithinObject(MouseInputObject(), 0x400, address, size) &&
+                    InputObjectStillCurrent());
         case WriteTag::World:
             return WithinObject(m_lighting, 0x400, address, size) && LightingStillCurrent();
         case WriteTag::Speed:

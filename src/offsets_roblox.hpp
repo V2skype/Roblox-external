@@ -140,7 +140,18 @@ inline uintptr_t PlayerTeam = 0x310;
 // is the only way an external can aim without the view moving. Read straight from the Spectral
 // dump for version-70bb79661b974de9; the object is found as a DataModel child by class name.
 inline uintptr_t MouseServiceMousePosition = 0xBC;
+// Published externals write the cursor at `InputObject + MousePosition`, not at service + 0xBC, and
+// read the pointer from InputObject (0xE8) with 0xF8 as the secondary slot. That matches what this
+// client shows: service + 0xBC reads (0, 0) while the cursor is over the viewport. Both offsets are
+// from the Spectral dump for version-70bb79661b974de9.
 inline uintptr_t MouseServiceInputObject = 0xE8;
+inline uintptr_t MouseServiceInputObject2 = 0xF8;
+// Camera.Viewport (struct) from the same dump. A 32-bit packed viewport point sits 0x28 into it
+// (0x284 + 0x28), which is the offset published on UnknownCheats for the "spoof the crosshair"
+// variant (+0x2AC on that build). Unverified on this build; the aim code only writes it after the
+// value there has been shown to decode to the live cursor.
+inline uintptr_t CameraViewport = 0x284;
+inline uintptr_t CameraViewportPoint = 0x28;  // 0x284 + 0x28 = 0x2AC
 
 // BasePart -> Primitive
 inline uintptr_t BasePartPrimitive = 0x178;

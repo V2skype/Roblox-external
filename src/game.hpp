@@ -211,6 +211,18 @@ public:
     // is the blind-write case that ends with the client hard-asserting on a corrupt refcount.
     bool MouseServiceIsLive() const;
 
+    // MouseService.InputObject (dumped +0xE8, +0xF8 fallback): the object that, on published
+    // external implementations of this feature, carries the live MousePosition Vector2 at +0xBC.
+    // The dumped MouseService.MousePosition (+0xBC) on the service itself reads (0, 0) on this
+    // build, which is what that field being on the input object looks like from outside. Resolved
+    // from the live pointer each time (cached 100 ms), never guessed: 0 means the slot is null or
+    // does not hold a canonical pointer.
+    uintptr_t MouseInputObject() const;
+
+    // The same object still being the one the live MouseService points at, and the service still
+    // being a MouseService. Silent-aim writes into the input object are gated on this.
+    bool MouseInputObjectIsLive() const;
+
     // The primitives the line-of-sight test treats as occluders. Read-only view so the wall-bang
     // path can clear Primitive.Flags.CanQuery on exactly the parts the ESP considers solid.
     const std::vector<uintptr_t>& OccluderPrimitives() const { return m_occluderPrimitives; }
@@ -411,6 +423,7 @@ private:
     bool CameraStillCurrent() const;
     bool LightingStillCurrent() const;
     bool MouseServiceStillCurrent() const;
+    bool InputObjectStillCurrent() const;
     mutable uintptr_t m_writeCameraChecked = 0;
     mutable double m_writeCameraAt = -1.0;
     mutable bool m_writeCameraOk = false;
@@ -418,6 +431,13 @@ private:
     mutable bool m_writeLightingOk = false;
     mutable double m_writeMouseAt = -1.0;
     mutable bool m_writeMouseOk = false;
+    // MouseService.InputObject cache (pointer read from the service). One 8-byte read per 100 ms.
+    mutable uintptr_t m_mouseInput = 0;
+    mutable double m_mouseInputAt = -1.0;
+    // Freshness of the "the service still points at that InputObject" proof, same budget as the
+    // MouseService class-name check it sits next to.
+    mutable double m_writeInputAt = -1.0;
+    mutable bool m_writeInputOk = false;
     static constexpr unsigned kWriteJournalSize = 256;
     mutable bool m_journalDumped = false;
     mutable std::array<WriteRecord, kWriteJournalSize> m_writeJournal{};
