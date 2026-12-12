@@ -257,9 +257,11 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     // Nothing stays written between ticks: a silent window left open by a lost focus, a dead
     // target or a missing chain is closed here before anything else runs.
     if (!silentMode) SilentDisarm(game, true);
-    if (silentMode && m_silentMouseActive && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        SilentDisarm(game, true);
-    }
+    // The pin is held for as long as silent aim has a target, not from the click onwards. The field
+    // it writes is only updated by the client when real input arrives (verified on this build: a
+    // written value survives indefinitely while the cursor is still), and weapon logic samples it
+    // at the press, which is before any write issued on the click edge could land. Releasing on
+    // button-up and re-pinning at the press meant every shot was fired from the real cursor.
 
     if (!running || !config.aimEnabled) {
         g_state = config.aimEnabled ? "waiting for chain" : "disabled";
@@ -466,25 +468,43 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
         if (method == kSilentForcedMagicBullet) {
             // The camera's viewport point: the other place the client turns into a shot ray. It is
             // resolved and written with the same identity rule as MousePosition.
-            if (!SilentViewportArm(game, width, height, cursorX, cursorY, bestPoint,
-                                   config.aimHitChance))
+            if (SilentViewportArm(game, width, height, cursorX, cursorY, bestPoint,
+                                  config.aimHitChance)) {
+                static char viewBuffer[128];
+                const int viewResult = m_silentClickResult.load(std::memory_order_relaxed);
+                const char* viewVerdict = viewResult < 0 ? ", no click yet"
+                                            : viewResult == 0 ? ", last click left alone (chance)"
+                                                              : "";
+                std::snprintf(viewBuffer, sizeof(viewBuffer),
+                              "silent magic-bullet pinning %s (%.0f px)%s", best->name.c_str(),
+                              bestDistance, viewVerdict);
+                g_state = viewBuffer;
                 return;
-            static char viewBuffer[128];
-            const int viewResult = m_silentClickResult.load(std::memory_order_relaxed);
-            const char* viewVerdict = viewResult < 0 ? ", no click yet"
-                                        : viewResult == 0 ? ", last click left alone (chance)"
-                                                          : "";
-            std::snprintf(viewBuffer, sizeof(viewBuffer), "silent magic-bullet pinning %s (%.0f px)%s",
-                          best->name.c_str(), bestDistance, viewVerdict);
-            g_state = viewBuffer;
+            }
+            // No cursor-tracking viewport point in the camera block on this build (scanned and
+            // confirmed absent here: the block holds no copy of the cursor). Falling back to the
+            // mouse-position pin, which is the field this client does expose, so the method still
+            // aims instead of writing nothing. The panel says which field it used.
+            if (!SilentArm(game, width, height, cursorX, cursorY, bestPoint, config.aimHitChance,
+                           true)) {
+                SilentDisarm(game, true);
+                return;
+            }
+            static char fallbackBuffer[160];
+            std::snprintf(fallbackBuffer, sizeof(fallbackBuffer),
+                          "silent magic-bullet -> mouse pin %s (%.0f px) [no viewport point here]",
+                          best->name.c_str(), bestDistance);
+            g_state = fallbackBuffer;
             return;
         }
         // Experimental is the only method allowed to scan for MousePosition. Legacy writes the
         // dumped offset or nothing, which is what "legacy" means when the reference tool's field
         // layout differs from this client's.
         if (!SilentArm(game, width, height, cursorX, cursorY, bestPoint, config.aimHitChance,
-                       method == kSilentExperimental))
+                       method == kSilentExperimental)) {
+            SilentDisarm(game, true);
             return;
+        }
         static char silentBuffer[128];
         const int clickResult = m_silentClickResult.load(std::memory_order_relaxed);
         const char* verdict = clickResult < 0 ? ", no click yet"
@@ -673,11 +693,6 @@ void Aimbot::SilentWriterLoop() {
     //     build and pinning it aims nothing, so the loop disarms instead of writing into it.
     bool suppressed = false;
     bool wasDown = false;
-    float lastWritten[2]{0.0f, 0.0f};
-    bool haveWritten = false;
-    bool clientTouchesField = false;
-    ULONGLONG pinStart = 0;
-    ULONGLONG lastProbe = 0;
     while (m_silentRun.load(std::memory_order_relaxed)) {
         uintptr_t base = 0;
         uintptr_t address = 0;
@@ -703,11 +718,6 @@ void Aimbot::SilentWriterLoop() {
         if (!active || address == 0 || base == 0 || m_silentGame == nullptr) {
             suppressed = false;
             wasDown = false;
-            // Reset the liveness window so a new arm starts its own one-second observation.
-            pinStart = 0;
-            lastProbe = 0;
-            haveWritten = false;
-            clientTouchesField = false;
             Sleep(1);
             continue;
         }
@@ -729,75 +739,41 @@ void Aimbot::SilentWriterLoop() {
             continue;
         }
 
-        const ULONGLONG nowTick = GetTickCount64();
-        if (pinStart == 0) pinStart = nowTick;
-
-        // Readback probe: does the client overwrite what we write?
-        if (nowTick - lastProbe >= 250) {
-            lastProbe = nowTick;
-            if (haveWritten) {
-                float back[2]{};
-                if (ReadValue(*m_silentGame, address, kind, back)) {
-                    const float dx = back[0] - lastWritten[0];
-                    const float dy = back[1] - lastWritten[1];
-                    // One pixel for a float pair; a packed pair only resolves whole pixels, so it
-                    // is compared at its own resolution.
-                    const float tolerance = kind == kValuePacked ? 1.5f : 1.0f;
-                    if (std::fabs(dx) > tolerance || std::fabs(dy) > tolerance)
-                        clientTouchesField = true;
-                }
-            }
-            if (!clientTouchesField && nowTick - pinStart > 1000) {
-                // One full second of pinning and the field still holds exactly our bytes: it is not
-                // the live shot point here. Stop instead of writing into an unrelated field.
-                WriteValue(*m_silentGame, address, kind, restore);
-                {
-                    std::lock_guard<std::mutex> lock(m_silentWrite.mutex);
-                    m_silentWrite.active = false;
-                }
-                m_silentFieldDead.store(true, std::memory_order_relaxed);
-                Sleep(1);
-                continue;
-            }
-        }
-
-        const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         if (down && !wasDown) {
             const bool pass = RollChancePercent(chance);
             m_silentClickResult.store(pass ? 1 : 0, std::memory_order_relaxed);
             if (pass) m_silentWindows.fetch_add(1, std::memory_order_relaxed);
             suppressed = !pass;
-            // A missed roll has to leave the shot where the player pointed it: the real position
-            // goes back before the client reads the field for this click.
-            if (suppressed) WriteValue(*m_silentGame, address, kind, restore);
+            if (suppressed) {
+                // A missed roll has to leave the shot where the player pointed it: the real
+                // position goes back before the client reads the field for this click.
+                WriteValue(*m_silentGame, address, kind, restore);
+            } else {
+                // Burst the aimed pair at the button edge. Every published external silent aim
+                // writes the field several times at the press, because one 8-byte write can be
+                // followed by the client's own input update before the weapon reads it.
+                for (int burst = 0; burst < 4; ++burst)
+                    WriteValue(*m_silentGame, address, kind, value);
+            }
         }
         if (!down && wasDown) suppressed = false;
         wasDown = down;
 
         if (!suppressed) {
-            // Skip the write when the field already holds our pair. The client rewrites it from
-            // real input on every frame it processes, so a value still in place means nothing has
-            // overwritten it since the last pass and writing it again changes nothing. This is
-            // what keeps a held target from turning into a blind 125 Hz hammer.
+            // The field is written while the target is held, not only while the button is down, so
+            // the intended point is already in place when the press is processed. Skip the write
+            // when the field still holds our pair: nothing updates the field except real input.
             float back[2]{};
             const bool already = ReadValue(*m_silentGame, address, kind, back) &&
                                  std::fabs(back[0] - value[0]) < 0.01f &&
                                  std::fabs(back[1] - value[1]) < 0.01f;
-            if (!already) {
-                WriteValue(*m_silentGame, address, kind, value);
-                lastWritten[0] = value[0];
-                lastWritten[1] = value[1];
-                haveWritten = true;
-            }
+            if (!already) WriteValue(*m_silentGame, address, kind, value);
         }
-        // A suppressed click is not re-pinned: the failed roll already put the remembered position
-        // back at the button edge, and continuing to write it here would freeze the field for the
-        // whole click, so a normal flick during that shot would be ignored by the client.
-        //
-        // Pacer: the field only has to be correct in the frame the client samples it for the shot,
-        // which is while the fire button is down, so that window gets 2 ms (500 Hz). Between
-        // clicks 16 ms is plenty and drops the write rate to about 60/s.
-        Sleep(down ? 2 : 16);
+        // Pacer: 1 ms while the fire button is down so the burst cannot be undone between writes,
+        // 8 ms otherwise (the field survives untouched, so this is only about reacting to a moved
+        // target quickly).
+        Sleep(down ? 1 : 8);
     }
 }
 
@@ -1075,13 +1051,18 @@ bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, flo
     // object and then the service. Nothing is written until a field has been shown to hold the
     // cursor, because (0, 0) passes every plausibility check and a screen point written into an
     // unrelated field is the documented way to corrupt the service.
-    if (m_silentService != service || m_silentScanAllowed != allowScan) {
+    const uintptr_t liveInput = game.MouseInputObject();
+    // The object the offset was resolved against has to still be one of the two live candidates:
+    // a respawn or a place change replaces MouseService and its InputObject, and the old address
+    // must not be written even before the writer thread notices.
+    const bool baseGone = m_silentBase != 0 && m_silentBase != service && m_silentBase != liveInput;
+    if (m_silentService != service || m_silentScanAllowed != allowScan || baseGone) {
         m_silentService = service;
         m_silentScanAllowed = allowScan;
         m_silentOffset.store(0, std::memory_order_relaxed);
         m_silentBase = 0;
-        m_silentFieldDead.store(false, std::memory_order_relaxed);
         m_silentMismatchAt = -1.0;
+        if (baseGone && m_silentMouseActive) SilentDisarm(game, false);
     }
     uintptr_t offset = m_silentOffset.load(std::memory_order_relaxed);
     if (offset == 0 || m_silentBase == 0) {
@@ -1171,20 +1152,6 @@ bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, flo
     }
     const uintptr_t base = m_silentBase;
     const uintptr_t address = base + offset;
-    // A new object is a fresh chance for the field to be live: clear the verdict the writer thread
-    // reached for the previous one.
-    if (m_silentMouseAddress != 0 && m_silentMouseAddress != address)
-        m_silentFieldDead.store(false, std::memory_order_relaxed);
-    // Once the writer thread has established that the field is not driven by the client, do not
-    // re-arm it every tick: report it once and stay off this field until the service object changes.
-    if (m_silentFieldDead.load(std::memory_order_relaxed)) {
-        if (m_silentMouseActive) SilentDisarm(game, true);
-        g_state = "silent: MousePosition not live on this build";
-        m_silentNote =
-            "the resolved MousePosition field never changes under pinning; the client does not "
-            "drive it here";
-        return false;
-    }
     if (!m_silentMouseActive || m_silentMouseAddress != address) {
         if (m_silentMouseActive) SilentDisarm(game, true);
         float saved[2]{};
@@ -1322,7 +1289,6 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
         m_viewFieldCamera = camera;
         m_viewFieldOffset = 0;
         m_viewMismatchAt = -1.0;
-        m_silentFieldDead.store(false, std::memory_order_relaxed);
     }
 
     if (m_viewFieldOffset == 0) {
@@ -1394,14 +1360,6 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
 
     const int kind = m_silentKind;
     const uintptr_t address = camera + m_viewFieldOffset;
-    if (m_silentFieldDead.load(std::memory_order_relaxed)) {
-        if (m_silentMouseActive) SilentDisarm(game, true);
-        g_state = "silent: viewport point not live on this build";
-        m_silentNote =
-            "the resolved viewport point never changes under pinning; the client does not drive "
-            "it here";
-        return false;
-    }
     if (!m_silentMouseActive || m_silentMouseAddress != address || m_silentBase != camera) {
         if (m_silentMouseActive) SilentDisarm(game, true);
         float saved[2]{};

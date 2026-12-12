@@ -108,9 +108,13 @@ private:
     //     The camera and the cursor are never touched, so the view does not move. If the dumped
     //     offset does not hold the cursor, this method refuses and says so.
     //   * Experimental: the same field, located at runtime (dumped offset first, then a scan of the
-    //     service for the pair that holds the cursor) with a readback liveness probe. The writer
-    //     thread re-pins while a target is held and rolls the per-click hit chance itself, so a
-    //     failed roll is undone within one frame of the click instead of one UI tick later.
+    //     service for the pair that holds the cursor). The writer thread holds the aimed pair for
+    //     as long as a target is kept, not only while the button is down, and rolls the per-click
+    //     hit chance itself.
+    //
+    // Held rather than click-triggered on purpose: on this build the client updates the field only
+    // when real input arrives (a written value survives indefinitely while the cursor is still),
+    // and weapon logic reads it at the press, so a write issued on the click edge is too late.
     //   * Redirection: writes the aimed camera CFrame for 12 ms around the click. The view visibly
     //     turns, so it is not silent; it is the only path that does not need MouseService.
     //   * Forced Magic-Bullet: the tool's MagicBullet CFrame. Not resolved on this build, so the
@@ -186,9 +190,6 @@ private:
     const Game* m_silentGame = nullptr;
     // Result of the last click the writer thread saw: -1 none yet, 0 chance miss, 1 aimed.
     std::atomic<int> m_silentClickResult{-1};
-    // Set by the writer thread when the MousePosition field never changes under pinning: the field
-    // is not driven by the client on this build, so silent aim disarms rather than writing into it.
-    std::atomic<bool> m_silentFieldDead{false};
     // Last time the field failed the "does it hold the cursor" check. The check is retried after a
     // short cooldown instead of being disabled for the session, because the client only refreshes
     // MousePosition while it has focus and the cursor is over the viewport.
