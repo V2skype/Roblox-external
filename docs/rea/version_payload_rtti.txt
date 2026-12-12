@@ -1,0 +1,12 @@
+00bcc930  .?AV<lambda_1>@?1??EnumerateBaseParts@rbx@@YA?AV?$vector@_KV?$allocator@_K@std@@@std@@_K@Z@
+00bcc9a0  .?AV<lambda_1>@?1??GetDescendants@rbx@@YA?AV?$vector@_KV?$allocator@_K@std@@@std@@_K@Z@
+00bcca10  .?AV<lambda_1>@?1??ListAttributeNames@rbx@@YA?AV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@std@@_K@Z@
+00bccb00  .?AV<lambda_1>@?1??FindAttribute@rbx@@YA_N_KAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEAUAttributeInfo@2@@Z@
+00bccc30  .?AV<lambda_1>@?M@??KickBuild_@RaycastEngine@rbx@@AEAAXXZ@
+00bccd50  .?AV<lambda_11>@?CC@??DrawProperties@?A0x5b64ecf3@rbx@@YAXAEAUDexState@3@@Z@
+00bcd120  .?AV<lambda_7_>@?0???0Service@?A0xf0ac583b@brain@rbx@@QEAA@XZ@
+00bcd170  .?AV<lambda_6>@?3??Run@Jobs@hybrid@rbx@@AEAAXXZ@
+00bcd270  .?AV<lambda_25>@?BF@??ToolReadJob@mcp@rbx@@YA?AV?$basic_json@Vmap@std@@Vvector@2@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@_N_J_KNVallocator@2@Uadl_serializer@json_abi_v3_11_3@nlohmann@@V?$vector@EV?$allocator@E@std@@@2@X@json_abi_v3_11_3@nlohmann@@AEBV456@@Z@
+00bcd3a0  .?AV<lambda_7>@?1??ToolCallCompareAndSetPlace@mcp@rbx@@YA?AV?$basic_json@Vmap@std@@Vvector@2@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@_N_J_KNVallocator@2@Uadl_serializer@json_abi_v3_11_3@nlohmann@@V?$vector@EV?$allocator@E@std@@@2@X@json_abi_v3_11_3@nlohmann@@AEBV456@@Z@
+00bcd4e0  .?AV<lambda_1>@?1??ToolCallGetPlaceState@mcp@rbx@@YA?AV?$basic_json@Vmap@std@@Vvector@2@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@_N_J_KNVallocator@2@Uadl_serializer@json_abi_v3_11_3@nlohmann@@V?$vector@EV?$allocator@E@std@@@2@X@json_abi_v3_11_3@nlohmann@@AEBV456@@Z@
+00bcd610  .?AV<lambda_12>@?1??ToolCallReloadScript@mcp@rbx@@YA?AV?$basic_json@Vmap@std@@Vvector@2@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@_N_J_KNVallocator@2@Uadl_serializer@json_abi_v3_11_3@nlohmann@@V?$vector@EV?$allocator@E@std@@@2@X@json_abi_v3_11_3@nlohmann@@AEBV456@_N@Z@

@@ -1,0 +1,19 @@
+build/
+core/target/
+target/
+
+# Scratch artefacts from development sessions
+.scratch_shots/
+_shotcache/
+_refframes/
+_hudshot/
+_vid*/
+.tmpvid*/
+--seconds
+diag_*.txt
+write_journal*.txt
+*.log
+
+# Screenshots / capture output (keep the shipped figure art)
+*.png
+!assets/*.png

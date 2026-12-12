@@ -1,0 +1,178 @@
+#pragma once
+
+#include "config.hpp"
+#include "game.hpp"
+#include "humanizer.hpp"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+class Friends;
+
+// Aim assist with three output paths:
+//
+//  * mode 0, mouse: external cursor movement. The only thing that changes is the real mouse
+//    position, so the game reacts exactly as it would to a hand.
+//  * mode 2, silent: no cursor movement at all. The aimed camera frame is written by a worker
+//    thread around each click (see SilentShot below), so the shot leaves on the target while the
+//    view is not held there.
+//  * mode 1, camera: writes the Camera's CFrame in the target's direction. Verified on this
+//    build only for the combination CameraType=6 (Scriptable) + CameraSubject cleared: with the
+//    script camera detached the engine stops rewriting the CFrame, and the renderer consumes the
+//    written rotation (the view visibly turned in a live screenshot test). The original CFrame,
+//    CameraType and CameraSubject are saved on engage and written back on release.
+//
+// Both modes share one target-selection pass (FOV, sticky, team and health filters), are
+// revalidated every tick (focus, held key, target alive, finite projection) and leave nothing
+// held on stop.
+//
+// The ease styles are defined here, not lifted from a reference base: their numbers are our own
+// and are named, so a mismatch with any other tool is expected and harmless.
+class Aimbot {
+public:
+    Aimbot() = default;
+    ~Aimbot();
+
+    void SetFriends(const Friends* friends) { m_friends = friends; }
+
+    void Tick(Game& game, const Config& config, HWND window, bool running);
+
+    // Restores the camera and joins the writer thread. Must be called before the Game it was
+    // ticked with goes away.
+    void Shutdown(Game& game);
+
+    // Named ease style for the panel. Style 0 is "off" and means a plain 1/smooth step.
+    static const char* EaseName(int style);
+
+    // Mouse-mode path planner. Exposed for the panel's path preview and its response / accuracy
+    // readout; it is the same object that produced the cursor movement in game.
+    const Humanizer& PathPlanner() const { return m_humanizer; }
+
+    // Aimed shot windows silent mode has applied since start-up (one per click that passed the
+    // chance roll and got its rotation written).
+    unsigned long SilentWindows() const { return m_silentWindows.load(std::memory_order_relaxed); }
+
+    // Short human-readable result of the last silent write attempt, shown in the panel so a
+    // rejected offset is visible instead of silent.
+    const char* SilentNote() const { return m_silentNote.c_str(); }
+
+private:
+    struct Track {
+        Vec3 lastPosition;
+        double lastTime = -1.0;
+        Vec3 velocity;  // studs per second, clamped
+    };
+
+    // Everything the writer thread needs, guarded by `mutex`. The thread only ever writes the
+    // CFrame block; the type/subject changes and the restore happen on the caller's thread.
+    struct CameraWrite {
+        std::mutex mutex;
+        bool active = false;
+        uintptr_t address = 0;
+        float frame[12]{};  // 9 rotation floats (row-major, columns right/up/back) + position
+    };
+
+    // State saved when camera aim engages, restored when it stops.
+    struct CameraSession {
+        bool open = false;
+        uintptr_t address = 0;
+        bool typeKnown = false;
+        unsigned char type = 0;
+        bool subjectKnown = false;
+        uint64_t subject = 0;
+        bool frameKnown = false;
+        float frame[12]{};
+        Vec3 origin;         // camera position held for the whole session
+        Vec3 look{0.0f, 0.0f, -1.0f};  // eased view direction, advanced once per tick
+        bool lookValid = false;
+    };
+
+    void UpdateTracks(const Game& game, double now);
+    Vec3 PredictPoint(const Vec3& point, uintptr_t model, float percent) const;
+    float Ease(int style, float t) const;
+
+    // Camera aim. Returns false when the write path is unavailable; `out` holds a short reason.
+    bool CameraStep(Game& game, const Config& config, const Vec3& point, const Vec3& fallbackOrigin);
+    void CameraRelease(Game& game);
+    void CameraWriterLoop();
+
+    // Silent aim.
+    //   * method 0: MouseService.MousePosition is pinned to the target's screen point while a
+    //     target is in the FOV, i.e. *before* the click, because the client samples that field
+    //     when the shot is fired. The camera and the cursor are never touched, so the view does
+    //     not move. The writer thread re-pins at ~1 kHz and rolls the per-click hit chance itself,
+    //     so a failed roll is undone within one frame of the click instead of one UI tick later.
+    //   * method 1: camera flash fallback, only for clients where MouseService does not resolve.
+    //     It writes the aimed CFrame for 12 ms; the view visibly turns, so it is not silent.
+    bool SilentArm(Game& game, float width, float height, const Vec3& point, int chance);
+    bool SilentCameraShot(Game& game, const Vec3& point);
+    // Stops pinning and puts the real mouse position back. Safe to call when not armed.
+    void SilentDisarm(Game& game, bool writeBack);
+    void SilentWriterLoop();
+
+    // One roll against a percentage: true means this shot gets aimed.
+    static bool RollChancePercent(int chance);
+
+    const Friends* m_friends = nullptr;
+    Humanizer m_humanizer;
+    std::unordered_map<uintptr_t, Track> m_tracks;
+    double m_lastTrackUpdate = -1.0;
+
+    // Sticky target survives between ticks. The model address is only used as a key, never read.
+    uintptr_t m_stickyModel = 0;
+
+    // One tick of settle time before the first cursor move on a new target, so a fast flick across
+    // a crowd does not start pulling on the entity it happened to pass over.
+    uintptr_t m_armedModel = 0;
+    double m_armedSince = 0.0;
+
+    // Silent aim bookkeeping. The writer thread re-pins `value` at ~1 kHz while `active`.
+    // `restore` is the real mouse position captured when the pin was armed; it is what a failed
+    // chance roll writes back for that one click.
+    struct SilentWrite {
+        std::mutex mutex;
+        bool active = false;
+        uintptr_t address = 0;
+        float value[2]{};
+        float restore[2]{};
+        int chance = 100;
+    };
+
+    // State of the MouseService pin. `saved` is the pair the client held before the first write,
+    // so a release restores exactly what the player's real cursor produced.
+    bool m_silentMouseActive = false;
+    uintptr_t m_silentMouseAddress = 0;
+    float m_silentMouseSaved[2]{};
+    // The player's real cursor in client pixels, refreshed every Tick. A click that the hit chance
+    // suppresses is put back to this value rather than to the position the pin was armed from, so
+    // a miss keeps shooting where the player is actually aiming at the moment of the click.
+    float m_silentReal[2]{};
+    // Left-button edge detector for the camera-flash fallback, which is click-triggered.
+    bool m_lmbWasDown = false;
+    std::string m_silentNote = "idle";
+    SilentWrite m_silentWrite;
+    std::thread m_silentThread;
+    std::atomic<bool> m_silentRun{false};
+    const Game* m_silentGame = nullptr;
+    // Result of the last click the writer thread saw: -1 none yet, 0 chance miss, 1 aimed.
+    std::atomic<int> m_silentClickResult{-1};
+    // Set by the writer thread when the MousePosition field never changes under pinning: the field
+    // is not driven by the client on this build, so silent aim disarms rather than writing into it.
+    std::atomic<bool> m_silentFieldDead{false};
+    std::atomic<unsigned long> m_silentWindows{0};
+    HWND m_window = nullptr;  // last window Tick ran for, used to restore the real mouse position
+
+    CameraWrite m_cameraWrite;
+    CameraSession m_cameraSession;
+    std::thread m_cameraThread;
+    std::atomic<bool> m_cameraRun{false};
+    const Game* m_cameraGame = nullptr;  // set when the thread starts, cleared after it joins
+};
+
+const char* AimStateName();

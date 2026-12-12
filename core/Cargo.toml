@@ -1,0 +1,21 @@
+[package]
+name = "illuminati_core"
+version = "0.1.0"
+edition = "2021"
+description = "ILLUMINATI core: config document, telemetry and hotkey naming for the external overlay"
+publish = false
+
+[lib]
+name = "illuminati_core"
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+# No dependencies on purpose: the overlay must build without network access, and every piece here
+# is small enough that a hand-written implementation is less risk than a supply chain.
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
