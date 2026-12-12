@@ -1815,10 +1815,11 @@ void App::DrawAimbotPanel() {
                                    "MouseService is not needed.");
                 break;
             default:
-                ImGui::TextWrapped("Forced Magic-Bullet pins the camera's own viewport point, the "
-                                   "other place the client turns into a shot ray. The field is "
-                                   "located at runtime and only written once it decodes to your "
-                                   "cursor; MouseService is not needed.");
+                ImGui::TextWrapped("Forced Magic-Bullet pins Camera+0x284, the packed pair the "
+                                   "client builds the shot ray from (2 x viewport minus the "
+                                   "target). Your view and cursor never move and MouseService is "
+                                   "not needed. This is the method the published externals use "
+                                   "and the only one verified on this build.");
                 break;
         }
         ImGui::PopStyleColor();
@@ -3006,26 +3007,28 @@ std::string App::BuildDiagnostics() {
                 report << "\n";
             }
         }
-        // Forced Magic-Bullet: the camera viewport point, reported raw so the next run shows
-        // whether the published packed layout is what this build holds.
+        // Forced Magic-Bullet: Camera+0x284 is a packed int16 pair the client derives from the
+        // cursor as (2W - 2cx, 2H - 2cy), i.e. exactly (W, H) with the cursor centred. Reporting it
+        // next to the viewport size shows at a glance whether the field is the live one.
         if (game.camera != 0) {
-            const uintptr_t at =
-                game.camera + RbxOffsets::CameraViewport + RbxOffsets::CameraViewportPoint;
+            const uintptr_t at = game.camera + RbxOffsets::CameraViewport;
             uint32_t word = 0;
-            float pair[2]{};
-            unsigned char raw[8]{};
-            report << "viewport pt  :";
+            unsigned char raw[4]{};
+            float dims[2]{};
+            report << "shot point   :";
             if (m_game.ReadBytes(at, raw, sizeof(raw))) {
                 std::memcpy(&word, raw, sizeof(word));
-                std::memcpy(pair, raw, sizeof(pair));
-                report << Fmt(" 0x%08X packed %.0f,%.0f", static_cast<unsigned>(word),
-                              static_cast<double>(word & 0xFFFFu),
-                              static_cast<double>((word >> 16) & 0xFFFFu));
-                report << Fmt(" vector %.1f,%.1f", static_cast<double>(pair[0]),
-                              static_cast<double>(pair[1]));
+                const int low = static_cast<int>(word & 0xFFFFu);
+                const int high = static_cast<int>((word >> 16) & 0xFFFFu);
+                report << Fmt(" 0x%08X -> %d,%d", static_cast<unsigned>(word),
+                              low >= 0x8000 ? low - 0x10000 : low,
+                              high >= 0x8000 ? high - 0x10000 : high);
             } else {
                 report << " unreadable";
             }
+            if (m_game.ReadBytes(game.camera + RbxOffsets::CameraViewportSize, dims, sizeof(dims)))
+                report << Fmt(" in viewport %.0f x %.0f", static_cast<double>(dims[0]),
+                              static_cast<double>(dims[1]));
             report << "\n";
         }
         if (game.camera != 0) {

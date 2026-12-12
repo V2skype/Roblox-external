@@ -132,38 +132,6 @@ bool WriteValue(const Game& game, uintptr_t address, int kind, const float value
     return game.WriteTagged(Game::WriteTag::Silent, address, raw, ValueSize(kind));
 }
 
-// A packed word holds the cursor when its two halves are the cursor's client position, in either
-// half order. 4 px, same tolerance as the float check: the client refreshes the point on input, so
-// it can lag the real cursor by a frame.
-bool PackedTracksCursor(uint32_t raw, float cursorX, float cursorY) {
-    const float low = static_cast<float>(raw & 0xFFFFu);
-    const float high = static_cast<float>((raw >> 16) & 0xFFFFu);
-    const bool direct = std::fabs(low - cursorX) <= 4.0f && std::fabs(high - cursorY) <= 4.0f;
-    const bool swapped = std::fabs(high - cursorX) <= 4.0f && std::fabs(low - cursorY) <= 4.0f;
-    return direct || swapped;
-}
-
-// Scans a bounded window of an object for the one packed word that holds the cursor. Same rule as
-// FindCursorField: an ambiguous object is refused rather than guessed at.
-bool FindPackedField(const Game& game, uintptr_t base, std::size_t from, std::size_t to,
-                     float cursorX, float cursorY, uintptr_t& offset) {
-    if (to <= from || to - from > 0x400) return false;
-    unsigned char block[0x400]{};
-    if (!game.ReadBytes(base + from, block, to - from)) return false;
-    uintptr_t found = 0;
-    int matches = 0;
-    for (std::size_t at = 0; at + sizeof(uint32_t) <= to - from; at += sizeof(uint32_t)) {
-        uint32_t raw = 0;
-        std::memcpy(&raw, block + at, sizeof(raw));
-        if (!PackedTracksCursor(raw, cursorX, cursorY)) continue;
-        found = from + at;
-        ++matches;
-    }
-    if (matches != 1) return false;
-    offset = found;
-    return true;
-}
-
 bool TeamAllows(const Game& game, const Entity& entity) {
     const GameStatus& status = game.Status();
     if (!status.localTeamKnown || status.localTeam == 0) return true;
@@ -1247,9 +1215,12 @@ void Aimbot::SilentDisarm(Game& game, bool writeBack) {
         m_silentNote = "released, restore skipped (object changed)";
         return;
     }
+    // The MouseService field holds the cursor itself, so the live cursor is its correct undo value.
+    // The camera viewport pair holds 2*(viewport - cursor), which the live cursor cannot reproduce;
+    // its undo value is the pair that was there before the spoof.
     const float restore[2] = {
-        std::isfinite(m_silentReal[0]) ? m_silentReal[0] : m_silentMouseSaved[0],
-        std::isfinite(m_silentReal[1]) ? m_silentReal[1] : m_silentMouseSaved[1],
+        (!cameraBase && std::isfinite(m_silentReal[0])) ? m_silentReal[0] : m_silentMouseSaved[0],
+        (!cameraBase && std::isfinite(m_silentReal[1])) ? m_silentReal[1] : m_silentMouseSaved[1],
     };
     if (!WriteValue(game, address, kind, restore)) {
         m_silentNote = "released, restore write failed";
@@ -1258,12 +1229,15 @@ void Aimbot::SilentDisarm(Game& game, bool writeBack) {
     m_silentNote = "released, position restored";
 }
 
-// Forced Magic-Bullet. The camera keeps its own copy of the point the crosshair projects to, and
-// that is the other place a tool's shot ray is taken from. It is written as a 32-bit packed pair on
-// the builds where this has been published (16-bit x low, 16-bit y high), but which bytes are the
-// live ones is decided here by identity: the value is only written after the bytes at that offset
-// decode to the current cursor, and a scan of the camera's viewport block is used only when the
-// documented offset does not. If nothing holds the cursor, no write is issued.
+// Forced Magic-Bullet. Camera+0x284 holds a packed int16 pair {x, y} that the client derives from
+// the cursor, and it is the point a shot ray is built from. The encoding is not the cursor itself:
+// with the cursor at (cx, cy) in a (W, H) viewport the client stores (2W - 2cx, 2H - 2cy), which is
+// exactly (W, H) with the cursor centred. That identity is what makes the field identifiable on a
+// build without moving the mouse, and it is what the externals that make this work write:
+//     x = (short)((W - targetScreenX) * 2), y = (short)((H - targetScreenY) * 2)
+// while restoring (W, H) when nothing is spoofed. Measured on this build (2026-12-13): 1920, 1080 on
+// a 1920x1080 client. The field's coordinate space is read from the camera itself (+0x2C4, float
+// Vector2), so no window rect or inset guess enters the encoding.
 bool Aimbot::SilentViewportArm(Game& game, float width, float height, float cursorX, float cursorY,
                                const Vec3& point, int chance) {
     const GameStatus& status = game.Status();
@@ -1294,67 +1268,70 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
     if (m_viewFieldOffset == 0) {
         const double nowSeconds = static_cast<double>(GetTickCount64()) * 0.001;
         if (m_viewMismatchAt >= 0.0 && nowSeconds - m_viewMismatchAt < 2.0) {
-            g_state = "silent: viewport point not found";
+            g_state = "silent: viewport field unreadable";
             return false;
         }
-        const uintptr_t dumped = RbxOffsets::CameraViewport + RbxOffsets::CameraViewportPoint;
-        uintptr_t resolved = 0;
-        int kind = kValuePacked;
-        bool found = false;
-        float probePacked[2]{0.0f, 0.0f};
-        float probePair[2]{0.0f, 0.0f};
-        uint32_t word = 0;
-        unsigned char raw[8]{};
-        if (game.ReadBytes(camera + dumped, raw, sizeof(raw))) {
-            std::memcpy(&word, raw, sizeof(word));
-            float pair[2]{};
-            std::memcpy(pair, raw, sizeof(pair));
-            probePacked[0] = static_cast<float>(word & 0xFFFFu);
-            probePacked[1] = static_cast<float>((word >> 16) & 0xFFFFu);
-            probePair[0] = pair[0];
-            probePair[1] = pair[1];
-            if (PackedTracksCursor(word, cursorX, cursorY)) {
-                resolved = dumped;
-                kind = kValuePacked;
-                found = true;
-            } else if (TracksCursor(pair, cursorX, cursorY)) {
-                resolved = dumped;
-                kind = kValueFloats;
-                found = true;
-            }
+        // The pair's coordinate space is the camera's own viewport size, kept as a float Vector2
+        // right behind it at +0x2C4 (1920, 1080 measured on this client). Reading it here keeps the
+        // encoding independent of the window rect and of the top-bar inset.
+        float dims[2]{};
+        const bool haveDims =
+            game.ReadBytes(camera + RbxOffsets::CameraViewportSize, dims, sizeof(dims)) &&
+            std::isfinite(dims[0]) && std::isfinite(dims[1]) && dims[0] >= 320.0f &&
+            dims[1] >= 240.0f && dims[0] <= 8192.0f && dims[1] <= 8192.0f;
+        if (!haveDims) {
+            dims[0] = width;
+            dims[1] = height;
         }
-        if (!found) {
-            uintptr_t at = 0;
-            if (FindPackedField(game, camera, RbxOffsets::CameraViewport,
-                                RbxOffsets::CameraViewport + 0x60, cursorX, cursorY, at)) {
-                resolved = at;
-                kind = kValuePacked;
-                found = true;
-            }
-        }
-        if (!found) {
+
+        unsigned char raw[4]{};
+        if (!game.ReadBytes(camera + RbxOffsets::CameraViewport, raw, sizeof(raw))) {
             m_viewMismatchAt = nowSeconds;
-            g_state = "silent: viewport point not found";
-            static char viewNote[288];
-            std::snprintf(viewNote, sizeof(viewNote),
-                          "Camera+0x%llX holds 0x%08X (%.0f, %.0f packed) and Vector2 %.0f, %.0f, "
-                          "neither is the cursor at %.0f, %.0f, and nothing in the viewport block "
-                          "matched - nothing was written",
-                          static_cast<unsigned long long>(dumped), static_cast<unsigned>(word),
-                          static_cast<double>(probePacked[0]),
-                          static_cast<double>(probePacked[1]),
-                          static_cast<double>(probePair[0]), static_cast<double>(probePair[1]),
-                          static_cast<double>(cursorX), static_cast<double>(cursorY));
-            m_silentNote = viewNote;
+            g_state = "silent: viewport field unreadable";
+            m_silentNote = "Camera+0x284 is unreadable; nothing was written";
             return false;
         }
-        m_viewFieldOffset = resolved;
-        m_silentKind = kind;
-        static char viewFound[192];
+        uint32_t word = 0;
+        std::memcpy(&word, raw, sizeof(word));
+        const int low = static_cast<int>(word & 0xFFFFu);
+        const int high = static_cast<int>((word >> 16) & 0xFFFFu);
+        const int fieldX = low >= 0x8000 ? low - 0x10000 : low;
+        const int fieldY = high >= 0x8000 ? high - 0x10000 : high;
+
+        // Identity, measured on this build: while nothing is spoofed the pair equals the viewport
+        // size itself (1920, 1080 on a 1920x1080 client), which is exactly the value the published
+        // externals restore to. It is engine state, not a cursor copy - it did not follow the cursor
+        // across two probes where the mouse field did - so a pair equal to the viewport size is the
+        // check, and a pair that is neither that nor anything an in-flight spoof of ours produced is
+        // refused instead of written into.
+        const bool atRest = std::fabs(static_cast<float>(fieldX) - dims[0]) <= 8.0f &&
+                            std::fabs(static_cast<float>(fieldY) - dims[1]) <= 8.0f;
+        const bool ours = m_silentWrite.active && m_silentWrite.camera &&
+                          std::fabs(static_cast<float>(fieldX) - m_silentWrite.value[0]) <= 1.0f &&
+                          std::fabs(static_cast<float>(fieldY) - m_silentWrite.value[1]) <= 1.0f;
+        if (!atRest && !ours) {
+            m_viewMismatchAt = nowSeconds;
+            g_state = "silent: viewport field is not at rest";
+            static char viewBad[352];
+            std::snprintf(viewBad, sizeof(viewBad),
+                          "Camera+0x%llX holds %d, %d, not the viewport size %.0f x %.0f and not a "
+                          "pair this tool wrote - nothing was written",
+                          static_cast<unsigned long long>(RbxOffsets::CameraViewport), fieldX,
+                          fieldY, static_cast<double>(dims[0]), static_cast<double>(dims[1]));
+            m_silentNote = viewBad;
+            return false;
+        }
+        m_viewDims[0] = dims[0];
+        m_viewDims[1] = dims[1];
+        m_viewFieldOffset = RbxOffsets::CameraViewport;
+        m_silentKind = kValuePacked;
+        static char viewFound[288];
         std::snprintf(viewFound, sizeof(viewFound),
-                      "viewport point %s at Camera+0x%llX",
-                      kind == kValuePacked ? "resolved (packed pair)" : "resolved (Vector2)",
-                      static_cast<unsigned long long>(resolved));
+                      "shot point Camera+0x%llX at rest %.0f x %.0f (cursor %.0f, %.0f unused by "
+                      "this encoding)",
+                      static_cast<unsigned long long>(RbxOffsets::CameraViewport),
+                      static_cast<double>(dims[0]), static_cast<double>(dims[1]),
+                      static_cast<double>(cursorX), static_cast<double>(cursorY));
         m_silentNote = viewFound;
     }
 
@@ -1381,12 +1358,33 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
         m_silentNote = savedNote;
     }
 
-    const float value[2] = {screenX, screenY};
+    // The target arrives in client pixels; the field is in the camera's viewport space. In
+    // fullscreen the two are the same size and this is the identity.
+    const float dimsX = m_viewDims[0] > 0.0f ? m_viewDims[0] : width;
+    const float dimsY = m_viewDims[1] > 0.0f ? m_viewDims[1] : height;
+    const float viewX = screenX * (dimsX / std::max(width, 1.0f));
+    const float viewY = screenY * (dimsY / std::max(height, 1.0f));
+    // The published encoding, and the exact inverse of what the client stores: 2 * (viewport - point).
+    const float value[2] = {std::clamp(2.0f * (dimsX - viewX), 0.0f, 65535.0f),
+                            std::clamp(2.0f * (dimsY - viewY), 0.0f, 65535.0f)};
     if (!WriteValue(game, address, kind, value)) {
         SilentDisarm(game, true);
         g_state = "silent: viewport write failed";
-        m_silentNote = "the viewport point refused the write (camera changed or write gate)";
+        m_silentNote = "the viewport field refused the write (camera changed or write gate)";
         return false;
+    }
+
+    // Read back once: this pair is engine state that the client only recomputes on a resize, so a
+    // surviving write is expected here and is not evidence either way. It is read only to report
+    // whether the page actually took the bytes (a refused/kernel-rejected write shows up here).
+    unsigned char checkRaw[4]{};
+    bool held = false;
+    if (game.ReadBytes(address, checkRaw, sizeof(checkRaw))) {
+        uint32_t seen = 0;
+        std::memcpy(&seen, checkRaw, sizeof(seen));
+        const float seenX = static_cast<float>(seen & 0xFFFFu);
+        const float seenY = static_cast<float>((seen >> 16) & 0xFFFFu);
+        held = std::fabs(seenX - value[0]) <= 1.0f && std::fabs(seenY - value[1]) <= 1.0f;
     }
 
     {
@@ -1395,12 +1393,24 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
         m_silentWrite.address = address;
         m_silentWrite.camera = true;
         m_silentWrite.kind = kind;
-        m_silentWrite.value[0] = screenX;
-        m_silentWrite.value[1] = screenY;
-        m_silentWrite.restore[0] = m_silentReal[0];
-        m_silentWrite.restore[1] = m_silentReal[1];
+        m_silentWrite.value[0] = value[0];
+        m_silentWrite.value[1] = value[1];
+        // The undo value is the pair the field held before the spoof, not the live cursor: this
+        // field's encoding is not the cursor position.
+        m_silentWrite.restore[0] = m_silentMouseSaved[0];
+        m_silentWrite.restore[1] = m_silentMouseSaved[1];
         m_silentWrite.chance = std::clamp(chance, 1, 100);
         m_silentWrite.active = true;
+    }
+    {
+        static char liveNote[352];
+        std::snprintf(liveNote, sizeof(liveNote),
+                      "shot point pinned %.0f, %.0f %s, restore %.0f, %.0f",
+                      static_cast<double>(value[0]), static_cast<double>(value[1]),
+                      held ? "(in place)" : "(read back different)",
+                      static_cast<double>(m_silentMouseSaved[0]),
+                      static_cast<double>(m_silentMouseSaved[1]));
+        m_silentNote = liveNote;
     }
     if (!m_silentRun.load(std::memory_order_relaxed)) {
         m_silentGame = &game;

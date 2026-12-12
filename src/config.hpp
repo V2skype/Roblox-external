@@ -139,7 +139,10 @@ struct Config {
     //                            service object), plus a readback liveness probe.
     //  kSilentRedirection      = click-time camera CFrame redirect (the view turns for the window).
     //  kSilentForcedMagicBullet= the tool-shot CFrame; not resolved on this build, issues no writes.
-    int silentMethod = kSilentLegacy;
+    // Forced Magic-Bullet by default: it is the only one of the four with a field verified on this
+    // build (Camera+0x284, see offsets_roblox.hpp). Legacy and Experimental write a mouse field the
+    // client holds but does not build the shot ray from on this client.
+    int silentMethod = kSilentForcedMagicBullet;
     // When set, silent aim only pins while the aim key is held (extra safety for games where a
     // stray shot while idling would be noticed). Off by default: silent aim fires with LMB alone.
     bool silentRequireKey = false;

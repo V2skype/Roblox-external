@@ -200,9 +200,11 @@ private:
     std::atomic<uintptr_t> m_silentOffset{0};
     uintptr_t m_silentService = 0;  // service object the offset above was resolved against
     bool m_silentScanAllowed = false;  // method the offset above was resolved under
-    // Forced Magic-Bullet: camera object and offset the viewport point was found at.
+    // Forced Magic-Bullet: camera object and offset the shot point was found at, plus the viewport
+    // size the pair is encoded against (read from Camera+0x2C4, not guessed from the window).
     uintptr_t m_viewFieldCamera = 0;
     uintptr_t m_viewFieldOffset = 0;
+    float m_viewDims[2]{};
     double m_viewMismatchAt = -1.0;
     std::atomic<unsigned long> m_silentWindows{0};
     HWND m_window = nullptr;  // last window Tick ran for, used to restore the real mouse position

@@ -146,12 +146,21 @@ inline uintptr_t MouseServiceMousePosition = 0xBC;
 // from the Spectral dump for version-70bb79661b974de9.
 inline uintptr_t MouseServiceInputObject = 0xE8;
 inline uintptr_t MouseServiceInputObject2 = 0xF8;
-// Camera.Viewport (struct) from the same dump. A 32-bit packed viewport point sits 0x28 into it
-// (0x284 + 0x28), which is the offset published on UnknownCheats for the "spoof the crosshair"
-// variant (+0x2AC on that build). Unverified on this build; the aim code only writes it after the
-// value there has been shown to decode to the live cursor.
-inline uintptr_t CameraViewport = 0x284;
-inline uintptr_t CameraViewportPoint = 0x28;  // 0x284 + 0x28 = 0x2AC
+// Camera.Viewport: the shot point, a packed int16 pair {x, y}.
+//
+// This is the field the external silent aims that work write ("spoof the crosshair"): Foulz C#,
+// Nexus and PSG all write `Camera + Viewport` with
+//     x = (short)((dims.x - targetScreenX) * 2)
+//     y = (short)((dims.y - targetScreenY) * 2)
+// and restore `(dims.x, dims.y)` while nothing is spoofed. Read backwards that means the client
+// keeps `(2W - 2*cursorX, 2H - 2*cursorY)` there, i.e. exactly (W, H) with the cursor centred.
+//
+// MEASURED on version-70bb79661b974de9 (2026-12-13, tools/viewport_static.py): +0x284 reads
+// 1920, 1080 on a 1920x1080 client, which is that identity. The 0x2AC in the UnknownCheats post is
+// the previous build: on this one +0x2AC reads 0, and Camera.Viewport is at +0x284 where the
+// Spectral dump also places it.
+inline uintptr_t CameraViewport = 0x284;      // packed int16 pair, unsigned in range [0, 2W]
+inline uintptr_t CameraViewportSize = 0x2C4;  // float Vector2 (W, H), the pair's own coordinate space
 
 // BasePart -> Primitive
 inline uintptr_t BasePartPrimitive = 0x178;
