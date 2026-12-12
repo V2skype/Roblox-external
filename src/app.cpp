@@ -45,6 +45,12 @@ ImVec4 kBorderStrong(0x37 / 255.0f, 0x36 / 255.0f, 0x3C / 255.0f, 1.0f);
 ImVec4 kAccent(0xB6 / 255.0f, 0x07 / 255.0f, 0xAE / 255.0f, 1.0f);
 ImVec4 kAccentBright(0xD2 / 255.0f, 0x1B / 255.0f, 0xCA / 255.0f, 1.0f);
 ImVec4 kAccentSoft(0x39 / 255.0f, 0x1A / 255.0f, 0x36 / 255.0f, 1.0f);
+// The custom controls draw through ImDrawList, which takes packed ImU32 rather than ImVec4, so the
+// same three accent values are kept in that form. They were literals (the magenta shown on every
+// toggle and slider regardless of the theme) until they moved here and into ApplyAppearance.
+ImU32 kAccentU32 = IM_COL32(0xB6, 0x07, 0xAE, 255);
+ImU32 kAccentBrightU32 = IM_COL32(0xD2, 0x1B, 0xCA, 255);
+ImU32 kAccentTrackU32 = IM_COL32(0x8A, 0x06, 0x84, 255);
 ImVec4 kTextBright(0xE6 / 255.0f, 0xE5 / 255.0f, 0xEA / 255.0f, 1.0f);
 ImVec4 kTextPrimary(0xD4 / 255.0f, 0xD3 / 255.0f, 0xDA / 255.0f, 1.0f);
 ImVec4 kTextSecondary(0x8A / 255.0f, 0x89 / 255.0f, 0x8F / 255.0f, 1.0f);
@@ -175,6 +181,25 @@ RECT ClientRectOnScreen(HWND window) {
     return RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
 }
 
+// The overlay normally covers the game's client area. With no client (preview mode) it used to
+// shrink to a small box around the menu, which hid the HUD and the character figure and made the
+// preview useless for judging placement. Preview now spans the primary monitor instead, so what
+// is drawn there is laid out exactly as it is over the game.
+RECT FallbackRect(bool preview) {
+    if (preview) {
+        // The primary monitor, not the whole virtual desktop: a second screen would push the
+        // bottom-right anchored figure onto the other monitor and out of view.
+        const POINT origin{0, 0};
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info)) {
+            const RECT& area = info.rcMonitor;
+            if (area.right - area.left > 100 && area.bottom - area.top > 100) return area;
+        }
+    }
+    return RECT{60, 60, 60 + 760, 60 + 620};
+}
+
 bool KeyDown(int vk) {
     // Routed through the core's per-frame keyboard snapshot: the menu key, the feature toggles and
     // the movement keys all read the same sample, so one frame cannot see two different keyboard
@@ -264,6 +289,27 @@ void DrawSealEmblem(ImDrawList* draw, ImVec2 center, float radius, ImU32 line, I
     draw->AddCircleFilled(ImVec2(center.x, center.y + r * 0.08f), r * 0.16f, fill);
 }
 
+// Branding mark. The shipped engraved seal is used when its texture is ready; the vector eye above
+// is the fallback, so a missing asset never leaves a blank space where the logo belongs.
+void DrawBrandMark(ImDrawList* draw, ImVec2 center, float size, ImU32 tint, ImTextureID seal,
+                   int sealWidth, int sealHeight) {
+    if (seal != 0 && sealWidth > 0 && sealHeight > 0) {
+        const float aspect = static_cast<float>(sealWidth) / static_cast<float>(sealHeight);
+        float w = size;
+        float h = size;
+        if (aspect >= 1.0f) {
+            h = size / aspect;
+        } else {
+            w = size * aspect;
+        }
+        draw->AddImage(seal, ImVec2(center.x - w * 0.5f, center.y - h * 0.5f),
+                       ImVec2(center.x + w * 0.5f, center.y + h * 0.5f), ImVec2(0.0f, 0.0f),
+                       ImVec2(1.0f, 1.0f), tint);
+        return;
+    }
+    DrawSealEmblem(draw, center, size * 0.5f, tint, tint);
+}
+
 void Row(const char* label, const ImVec4& color, const char* value) {
     ImGui::TextColored(color, "%s", label);
     ImGui::SameLine(150.0f);
@@ -316,10 +362,10 @@ void ApplyVoltTheme(float rounding = 6.0f) {
     colors[ImGuiCol_SliderGrabActive] = kAccentBright;
     colors[ImGuiCol_Button] = ImVec4(0x2A / 255.0f, 0x29 / 255.0f, 0x30 / 255.0f, 1.0f);
     colors[ImGuiCol_ButtonHovered] = ImVec4(0x34 / 255.0f, 0x30 / 255.0f, 0x3A / 255.0f, 1.0f);
-    colors[ImGuiCol_ButtonActive] = ImVec4(0x44 / 255.0f, 0x14 / 255.0f, 0x41 / 255.0f, 1.0f);
+    colors[ImGuiCol_ButtonActive] = kAccentSoft;
     colors[ImGuiCol_Header] = ImVec4(0x2A / 255.0f, 0x29 / 255.0f, 0x30 / 255.0f, 1.0f);
-    colors[ImGuiCol_HeaderHovered] = ImVec4(0x36 / 255.0f, 0x2C / 255.0f, 0x3A / 255.0f, 1.0f);
-    colors[ImGuiCol_HeaderActive] = ImVec4(0x44 / 255.0f, 0x14 / 255.0f, 0x41 / 255.0f, 1.0f);
+    colors[ImGuiCol_HeaderHovered] = kAccentSoft;
+    colors[ImGuiCol_HeaderActive] = kAccentSoft;
     colors[ImGuiCol_Separator] = kBorder;
     colors[ImGuiCol_SeparatorHovered] = kBorderStrong;
     colors[ImGuiCol_SeparatorActive] = kTextMuted;
@@ -419,6 +465,16 @@ void ApplyAppearance(const Config& config, float uiScale) {
     const uint32_t accentSoft = g_activeTheme != nullptr ? g_activeTheme->AccentSoft() : accent;
     kAccentBright = FromRgb(accentBright, 1.0f);
     kAccentSoft = FromRgb(accentSoft, 1.0f);
+    // Packed form for the custom toggle and slider drawing, and a recessed track tone so the pill
+    // reads as a fill rather than an outline at any accent brightness.
+    const uint32_t accentTrack = ThemeMix(accent, background, 0.62f);
+    const auto packed = [](uint32_t rgb) {
+        return IM_COL32(static_cast<int>((rgb >> 16) & 0xFF), static_cast<int>((rgb >> 8) & 0xFF),
+                        static_cast<int>(rgb & 0xFF), 255);
+    };
+    kAccentU32 = packed(accent);
+    kAccentBrightU32 = packed(accentBright);
+    kAccentTrackU32 = packed(accentTrack);
     kTextPrimary = FromRgb(text, 1.0f);
     kTextSecondary = FromRgb(muted, 1.0f);
     kTextMuted = FromRgb(ThemeMix(muted, background, 0.28f), 1.0f);
@@ -482,8 +538,8 @@ bool VoltToggle(const char* label, bool* value) {
     const float trackWidth = 36.0f;
     const float trackHeight = 20.0f;
     const ImVec2 track(pos.x + width - trackWidth, pos.y + (height - trackHeight) * 0.5f);
-    const ImU32 trackColor = *value ? IM_COL32(0x8A, 0x06, 0x84, 255) : IM_COL32(0x2A, 0x29, 0x30, 255);
-    const ImU32 trackEdge = *value ? IM_COL32(0xB6, 0x07, 0xAE, 255) : IM_COL32(0x3A, 0x39, 0x40, 255);
+    const ImU32 trackColor = *value ? kAccentTrackU32 : IM_COL32(0x2A, 0x29, 0x30, 255);
+    const ImU32 trackEdge = *value ? kAccentU32 : IM_COL32(0x3A, 0x39, 0x40, 255);
     const ImU32 thumbColor = *value ? IM_COL32(0xF2, 0xF2, 0xF2, 255) : IM_COL32(0xCC, 0xCC, 0xCC, 255);
     draw->AddRectFilled(track, ImVec2(track.x + trackWidth, track.y + trackHeight), trackColor,
                         trackHeight * 0.5f);
@@ -547,7 +603,7 @@ bool VoltSliderFloat(const char* label, float* value, float low, float high, con
     const float handleX = pos.x + width * t;
     draw->AddRectFilled(ImVec2(pos.x, trackY), ImVec2(pos.x + width, trackY + trackHeight),
                         IM_COL32(0x2D, 0x2C, 0x33, 255), trackHeight * 0.5f);
-    const ImU32 fillColor = (hovered || active) ? IM_COL32(0xD3, 0x1A, 0xCB, 255) : IM_COL32(0xB6, 0x07, 0xAE, 255);
+    const ImU32 fillColor = (hovered || active) ? kAccentBrightU32 : kAccentU32;
     draw->AddRectFilled(ImVec2(pos.x, trackY), ImVec2(handleX, trackY + trackHeight), fillColor,
                         trackHeight * 0.5f);
     draw->AddRectFilled(ImVec2(handleX - 2.0f, trackY - 5.0f),
@@ -864,13 +920,15 @@ int App::Run() {
         // and hide-self keep running because they have no draggable value.
         m_exploits.Tick(m_game, m_config, m_elapsed, canUse, !m_menuOpen);
         m_aimbot.Tick(m_game, m_config, target.window, canUse && !m_menuOpen);
+        // Target hovering: a soft cursor pull that yields to the aimbot while its key is held.
+        m_hover.Tick(m_game, m_config, target.window, canRead && !m_menuOpen, m_menuOpen);
         m_trigger.Tick(m_game, m_config, target.window, canRead && !m_menuOpen, m_elapsed, m_friends);
         RECT clientRectangle{};
         if (target.window != nullptr && !IsIconic(target.window)) {
             clientRectangle = ClientRectOnScreen(target.window);
         }
         if (clientRectangle.right - clientRectangle.left < 100) {
-            clientRectangle = RECT{60, 60, 60 + 760, 60 + 620};
+            clientRectangle = FallbackRect(m_preview);
         }
         const float clientW = static_cast<float>(clientRectangle.right - clientRectangle.left);
         const float clientH = static_cast<float>(clientRectangle.bottom - clientRectangle.top);
@@ -892,7 +950,7 @@ int App::Run() {
             rectangle = ClientRectOnScreen(target.window);
         }
         if (rectangle.right - rectangle.left < 100) {
-            rectangle = RECT{60, 60, 60 + 760, 60 + 620};
+            rectangle = FallbackRect(m_preview);
         }
 
         // Is the cursor over the last frame's dock? If so the overlay stops being click-through
@@ -927,6 +985,15 @@ int App::Run() {
         if (m_config.aimFovCircle && cursorInClient) {
             background->AddCircle(ImVec2(cursorX, cursorY), m_config.aimFov, IM_COL32(232, 232, 238, 90), 0,
                                   1.2f);
+        }
+
+        if (m_config.hoverEnabled && m_config.hoverCircle) {
+            float hoverX = 0.0f;
+            float hoverY = 0.0f;
+            if (m_hover.TargetScreenPoint(hoverX, hoverY)) {
+                background->AddCircle(ImVec2(hoverX, hoverY), 16.0f, IM_COL32(232, 232, 238, 120), 0,
+                                      1.2f);
+            }
         }
 
         DrawEsp(background, m_game, m_config, clientWidth, clientHeight);
@@ -1087,8 +1154,9 @@ void App::DrawUi() {
                                   ImGui::GetColorU32(kAccent));
     }
 
-    DrawSealEmblem(windowDraw, ImVec2(origin.x + 24.0f, origin.y + titleHeight * 0.5f), 11.0f,
-                   ImGui::GetColorU32(kAccentBright), ImGui::GetColorU32(kAccentBright));
+    DrawBrandMark(windowDraw, ImVec2(origin.x + 24.0f, origin.y + titleHeight * 0.5f), 22.0f,
+                  ImGui::GetColorU32(kAccentBright), SealTexture(), m_seal.Width(),
+                  m_seal.Height());
 
     const char* titleText = "ILLUMINATI";
     const ImVec2 titleSize = ImGui::CalcTextSize(titleText);
@@ -1249,8 +1317,9 @@ void App::DrawHud() {
     draw->AddRectFilled(pillMin, pillMax, ImGui::GetColorU32(kPanelBg), 7.0f);
     draw->AddRect(pillMin, pillMax, ImGui::GetColorU32(kBorder), 7.0f, 0, 1.0f);
 
-    DrawSealEmblem(draw, ImVec2(margin + padX + emblemWidth * 0.5f, margin + pillHeight * 0.5f),
-                   9.0f, ImGui::GetColorU32(kAccentBright), ImGui::GetColorU32(kAccentBright));
+    DrawBrandMark(draw, ImVec2(margin + padX + emblemWidth * 0.5f, margin + pillHeight * 0.5f),
+                  18.0f, ImGui::GetColorU32(kAccentBright), SealTexture(), m_seal.Width(),
+                  m_seal.Height());
 
     float x = margin + padX + emblemWidth + 8.0f;
     draw->AddText(ImVec2(x, textY), ImGui::GetColorU32(kTextBright), "ILLUMINATI");
@@ -2038,6 +2107,17 @@ std::wstring BrowseForFigure(HWND owner) {
 
 }  // namespace
 
+// Engraved seal from assets, decoded once as a white-on-transparent stamp and tinted by the
+// caller. Returns 0 when the asset is missing or the device is not ready yet.
+ImTextureID App::SealTexture() {
+    ID3D11Device* device = m_overlay.Device();
+    if (device == nullptr) return 0;
+    const std::wstring path = Figure::SealPath();
+    if (path.empty()) return 0;
+    m_seal.EnsureLoadedInk(device, path);
+    return m_seal.Texture();
+}
+
 void App::DrawFigure(ImDrawList* draw, float width, float height) {
     if (draw == nullptr || width <= 1.0f || height <= 1.0f) return;
     ID3D11Device* device = m_overlay.Device();
@@ -2106,6 +2186,39 @@ void App::DrawVisualsPanel() {
         VoltToggle("Mirror", &m_config.figureFlip);
         VoltToggle("Drop shadow", &m_config.figureShadow);
         VoltToggle("Cut white background", &m_config.figureKeyWhite);
+        // Figure set shipped next to the exe: every PNG in assets\figures plus the default in
+        // assets. Clicking one makes it the standard; the choice is saved as figure_path.
+        {
+            std::error_code ec;
+            const std::filesystem::path exeDir =
+                std::filesystem::path(Figure::DefaultPath()).parent_path().parent_path();
+            std::vector<std::filesystem::path> found;
+            const std::filesystem::path folder = exeDir / "assets" / "figures";
+            for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == L".png") {
+                    found.push_back(entry.path());
+                }
+            }
+            std::sort(found.begin(), found.end());
+            if (!found.empty()) {
+                ImGui::TextDisabled("Figures");
+                int index = 0;
+                for (const auto& path : found) {
+                    if (index > 0 && (index % 3) != 0) ImGui::SameLine();
+                    const std::wstring stem = path.stem().wstring();
+                    ImGui::PushID(index);
+                    if (ImGui::SmallButton(Narrow(stem).c_str())) {
+                        m_config.figurePath = path.wstring();
+                        const bool ok = m_figure.Reload(m_overlay.Device(), m_config.figurePath,
+                                                       m_config.figureKeyWhite);
+                        m_toast = ok ? "Figure set to " + Narrow(stem)
+                                     : "Figure load failed: " + m_figure.Error();
+                    }
+                    ImGui::PopID();
+                    ++index;
+                }
+            }
+        }
         if (ImGui::Button("Browse image")) {
             const std::wstring picked = BrowseForFigure(m_overlay.Window());
             if (!picked.empty()) {
@@ -2393,10 +2506,38 @@ void App::DrawMovementPanel() {
         if (!speed || canUse) m_config.speedEnabled = speed;
     }
     keys::Capture("Key", m_config.speedKey, 96.0f);
-    VoltSliderFloat("Speed", &m_config.speedValue, 16.0f, 500.0f, "%.0f studs/s");
-    VoltToggle("WalkspeedCheck in lockstep", &m_config.syncWalkSpeedCheck);
-    if (!m_config.syncWalkSpeedCheck) {
-        ImGui::TextColored(kWarn, "Leave this on: Walkspeed alone gets kicked on this build.");
+    VoltSliderFloat("Speed amount", &m_config.speedValue, 16.0f, 500.0f, "%.0f studs/s");
+    {
+        // Method names as they appear in the reference tool: Velocity / Position / Slippery.
+        static const char* const kSpeedMethods[] = {"Velocity", "Position", "Slippery"};
+        int method = std::clamp(m_config.speedMethod, 0, 2);
+        if (ImGui::BeginCombo("##speed_method", kSpeedMethods[method])) {
+            for (int index = 0; index < 3; ++index) {
+                if (ImGui::Selectable(kSpeedMethods[index], index == method)) {
+                    m_config.speedMethod = index;
+                    method = index;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("method");
+    }
+    if (m_config.speedMethod == 0) {
+        VoltToggle("WalkspeedCheck in lockstep", &m_config.syncWalkSpeedCheck);
+        if (!m_config.syncWalkSpeedCheck) {
+            ImGui::TextColored(kWarn, "Leave this on: Walkspeed alone gets kicked on this build.");
+        }
+    } else if (m_config.speedMethod == 1) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        ImGui::TextWrapped("Position writes the root part's translation every tick instead of "
+                           "touching Walkspeed. It moves at the slider value in studs per second.");
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        ImGui::TextWrapped("Slippery drives the assembly along your move direction and leaves "
+                           "Walkspeed alone, so momentum is kept between ticks.");
+        ImGui::PopStyleColor();
     }
     EndPanel();
 
@@ -2406,7 +2547,22 @@ void App::DrawMovementPanel() {
         if (!fly || canUse) m_config.flyEnabled = fly;
     }
     keys::Capture("Key", m_config.flyKey, 96.0f);
-    VoltSliderFloat("Fly speed", &m_config.flySpeed, 10.0f, 300.0f, "%.0f studs/s");
+    VoltSliderFloat("Fly amount", &m_config.flySpeed, 10.0f, 300.0f, "%.0f studs/s");
+    {
+        static const char* const kFlyMethods[] = {"Velocity", "Position"};
+        int method = std::clamp(m_config.flyMethod, 0, 1);
+        if (ImGui::BeginCombo("##fly_method", kFlyMethods[method])) {
+            for (int index = 0; index < 2; ++index) {
+                if (ImGui::Selectable(kFlyMethods[index], index == method)) {
+                    m_config.flyMethod = index;
+                    method = index;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("method");
+    }
     ImGui::TextDisabled("WASD horizontal, Space / Ctrl vertical. PlatformStand is set while active.");
     if (game.humanoidValid) {
         const char* source = game.moveDirectionLive
@@ -2518,6 +2674,30 @@ void App::DrawCharacterPanel() {
     }
     EndPanel();
 
+    BeginPanel("##hover_panel", "TARGET HOVERING");
+    VoltToggle("Enable target hovering", &m_config.hoverEnabled);
+    if (m_config.hoverEnabled) {
+        VoltToggle("Display circle", &m_config.hoverCircle);
+        static const char* const kHoverMethods[] = {"Closest To Mouse"};
+        int method = std::clamp(m_config.hoverMethod, 0, 0);
+        if (ImGui::BeginCombo("##hover_method", kHoverMethods[method])) {
+            if (ImGui::Selectable(kHoverMethods[0], method == 0)) m_config.hoverMethod = 0;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("target method");
+        VoltSliderFloat("Radius", &m_config.hoverRadius, 2.0f, 400.0f, "%.2f px");
+        VoltSliderFloat("Speed", &m_config.hoverSpeed, 0.5f, 40.0f, "%.2f px/tick");
+        Row("State", m_hover.StateName()[0] == 'h' ? kGood : kWarn, m_hover.StateName());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        ImGui::TextWrapped("Walks the cursor toward the character nearest to it, a fixed number of "
+                           "pixels per tick. Stops while the aimbot's key is held, while this menu "
+                           "is open, and when the window loses focus. The radius is measured on "
+                           "screen, in pixels, from the cursor.");
+        ImGui::PopStyleColor();
+    }
+    EndPanel();
+
     BeginPanel("##wallbang_panel", "WALL BANG");
     bool wallbang = m_config.wallbangEnabled;
     if (VoltToggle("Enable wall bang", &wallbang)) {
@@ -2553,6 +2733,22 @@ void App::DrawWorldPanel() {
     const bool canUse =
         target.CanWrite() && (game.buildMatches || m_config.allowOtherBuild) && game.resolved;
 
+    BeginPanel("##camera_panel", "CAMERA MODIFICATION");
+    bool fov = m_config.worldFovEnabled;
+    if (VoltToggle("Camera field of view", &fov)) {
+        if (!fov || canUse) m_config.worldFovEnabled = fov;
+    }
+    VoltSliderFloat("Amount", &m_config.worldFov, 20.0f, 120.0f, "%.0f deg");
+    Row("State", m_exploits.CameraNote() == "applied" ? kGood : kWarn,
+        m_exploits.CameraNote().c_str());
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("Writes Camera.FieldOfView (Camera+0x%X) and re-asserts four times a "
+                       "second, because the camera script writes it back on zoom. The original "
+                       "value is saved and restored when the toggle goes off or the tool unloads.",
+                       static_cast<unsigned>(RbxOffsets::CameraFieldOfView));
+    ImGui::PopStyleColor();
+    EndPanel();
+
     BeginPanel("##fog_panel", "FOG");
     bool fog = m_config.worldFogEnabled;
     if (VoltToggle("Enable fog override", &fog)) {
@@ -2587,6 +2783,11 @@ void App::DrawWorldPanel() {
         if (!clock || canUse) m_config.worldClockEnabled = clock;
     }
     VoltSliderFloat("Hour", &m_config.worldClockTime, 0.0f, 24.0f, "%.1f h");
+    bool exposure = m_config.worldExposureEnabled;
+    if (VoltToggle("Custom exposure", &exposure)) {
+        if (!exposure || canUse) m_config.worldExposureEnabled = exposure;
+    }
+    VoltSliderFloat("Exposure", &m_config.worldExposure, 0.0f, 5.0f, "%.2f");
     Row("State", m_exploits.WorldNote() == "applied" ? kGood : kWarn,
         m_exploits.WorldNote().c_str());
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
@@ -2835,6 +3036,17 @@ std::string App::BuildDiagnostics() {
         report << " first " << first.name << " " << Fmt("%.1f,%.1f,%.1f", first.position.x,
                                                          first.position.y, first.position.z);
     }
+    report << "\n";
+    // Character figure: the menu draws nothing when the image cannot be decoded, so the diagnostics
+    // have to name the file it tried and why it failed instead of leaving a blank corner.
+    report << "figure       : " << (m_config.figureEnabled ? "on" : "off")
+           << " path "
+           << (m_config.figurePath.empty() ? std::string("(bundled)")
+                                           : Narrow(m_config.figurePath))
+           << " resolved " << Narrow(Figure::ResolvePath(m_config.figurePath))
+           << " texture " << (m_figure.Texture() != 0 ? "loaded" : "missing")
+           << " size " << m_figure.Width() << "x" << m_figure.Height();
+    if (!m_figure.Error().empty()) report << " error " << m_figure.Error();
     report << "\n";
     report << "ini path     : " << Config::DefaultPath().string() << "\n";
     return report.str();

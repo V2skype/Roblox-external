@@ -6,6 +6,7 @@
 #include "config.hpp"
 #include "exploits.hpp"
 #include "figure.hpp"
+#include "hover.hpp"
 #include "friends.hpp"
 #include "game.hpp"
 #include "hitsound.hpp"
@@ -72,6 +73,9 @@ private:
     // Bottom-right character figure, drawn on the background list so the menu always stays on
     // top. A no-op while the image is missing, disabled, or limited to an open menu.
     void DrawFigure(ImDrawList* draw, float width, float height);
+    // Engraved ILLUMINATI seal used by the top pill and the window title. 0 when the asset is
+    // missing, in which case the vector mark is drawn instead.
+    ImTextureID SealTexture();
     void DrawPlayersPanel();
     void CopyDiagnostics();
     bool WriteDiagnostics(const std::string& path);
@@ -91,6 +95,7 @@ private:
     Movement m_movement;
     Jump m_jump;
     Aimbot m_aimbot;
+    Hover m_hover;
     AimTest m_aimTest;
     Exploits m_exploits;
     Trigger m_trigger;
@@ -103,6 +108,7 @@ private:
     AutoClicker m_clicker;
     Watermark m_watermark;
     Figure m_figure;
+    Figure m_seal;
     Friends m_friends;
     Updater m_updater;
     Config m_config;

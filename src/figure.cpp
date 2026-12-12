@@ -174,6 +174,44 @@ void KeyWhiteBackground(std::vector<unsigned char>& pixels, int width, int heigh
     }
 }
 
+// Engraved artwork arrives in one of two forms and both have to work, because the shipped seal
+// was exported as white ink with an alpha channel:
+//
+//   * white ink on transparency - the alpha channel already is the shape. Keep it and force the
+//     colour to white, so a tint multiplies cleanly.
+//   * black ink on white paper - there is no usable alpha, so it is taken from luminance (the
+//     darker the pixel, the more opaque) and the colour is forced to white.
+//
+// The form is decided once per image: an image where a noticeable share of pixels is already
+// transparent cannot be ink-on-paper, because paper is opaque everywhere. Deciding per pixel would
+// erase the first form completely, which is exactly what a white-on-transparent seal looks like.
+void InkToAlpha(std::vector<unsigned char>& pixels, int width, int height) {
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (count == 0) return;
+
+    std::size_t transparent = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (pixels[i * 4 + 3] < 128) ++transparent;
+    }
+    const bool alreadyStamp = transparent * 20 >= count;  // 5 % or more is not paper
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t p = i * 4;
+        int alpha = pixels[p + 3];
+        if (!alreadyStamp) {
+            const int b = pixels[p + 0];
+            const int g = pixels[p + 1];
+            const int r = pixels[p + 2];
+            const int luminance = (r * 299 + g * 587 + b * 114) / 1000;
+            alpha = std::clamp((255 - luminance) * 255 / 200, 0, 255);
+        }
+        pixels[p + 0] = 255;
+        pixels[p + 1] = 255;
+        pixels[p + 2] = 255;
+        pixels[p + 3] = static_cast<unsigned char>(std::clamp(alpha, 0, 255));
+    }
+}
+
 bool CreateTexture(ID3D11Device* device, const std::vector<unsigned char>& pixels, int width,
                    int height, ID3D11ShaderResourceView** view, std::string& error) {
     D3D11_TEXTURE2D_DESC desc{};
@@ -231,6 +269,17 @@ std::wstring Figure::DefaultPath() {
     return directory + L"assets\\figure_girl.png";
 }
 
+std::wstring Figure::SealPath() {
+    const std::wstring directory = ExeDirectory();
+    const wchar_t* const candidates[] = {L"assets\\emblem_mark.png", L"assets\\emblem.png",
+                                         L"assets\\logo.png", L"emblem_mark.png"};
+    for (const wchar_t* candidate : candidates) {
+        const std::wstring path = directory + candidate;
+        if (FileExists(path)) return path;
+    }
+    return std::wstring();
+}
+
 std::wstring Figure::ResolvePath(const std::wstring& path) {
     if (path.empty()) return DefaultPath();
     if (FileExists(path)) return path;
@@ -242,11 +291,19 @@ std::wstring Figure::ResolvePath(const std::wstring& path) {
 }
 
 bool Figure::EnsureLoaded(ID3D11Device* device, const std::wstring& path, bool keyWhite) {
+    return EnsureLoadedInkOrCut(device, path, keyWhite ? Mode::CutWhite : Mode::Keep);
+}
+
+bool Figure::EnsureLoadedInk(ID3D11Device* device, const std::wstring& path) {
+    return EnsureLoadedInkOrCut(device, path, Mode::Ink);
+}
+
+bool Figure::EnsureLoadedInkOrCut(ID3D11Device* device, const std::wstring& path, Mode mode) {
     if (device == nullptr) return false;
     const bool sameTarget = m_attempted && m_attemptedDevice == device &&
-                            m_attemptedPath == path && m_attemptedKeyWhite == keyWhite;
+                            m_attemptedPath == path && m_attemptedMode == mode;
     if (sameTarget) return m_view != nullptr;
-    return Load(device, path, keyWhite);
+    return Load(device, path, mode);
 }
 
 bool Figure::Reload(ID3D11Device* device, const std::wstring& path, bool keyWhite) {
@@ -257,14 +314,14 @@ bool Figure::Reload(ID3D11Device* device, const std::wstring& path, bool keyWhit
     m_width = 0;
     m_height = 0;
     m_attempted = false;
-    return Load(device, path, keyWhite);
+    return Load(device, path, keyWhite ? Mode::CutWhite : Mode::Keep);
 }
 
-bool Figure::Load(ID3D11Device* device, const std::wstring& path, bool keyWhite) {
+bool Figure::Load(ID3D11Device* device, const std::wstring& path, Mode mode) {
     m_attempted = true;
     m_attemptedDevice = device;
     m_attemptedPath = path;
-    m_attemptedKeyWhite = keyWhite;
+    m_attemptedMode = mode;
     m_error.clear();
     m_path = path;
     m_width = 0;
@@ -274,7 +331,14 @@ bool Figure::Load(ID3D11Device* device, const std::wstring& path, bool keyWhite)
         m_error = "no D3D device";
         return false;
     }
-    const std::wstring resolved = ResolvePath(path);
+    // A configured path (usually an absolute one from the file dialog) can go away — the user
+    // deletes or moves the image, or a downloaded copy is cleaned out. Falling back to the bundled
+    // figure keeps the menu from silently losing its character instead of drawing nothing.
+    std::wstring resolved = ResolvePath(path);
+    if (resolved.empty()) {
+        const std::wstring fallback = DefaultPath();
+        if (fallback != path) resolved = ResolvePath(fallback);
+    }
     if (resolved.empty()) {
         m_error = "figure image not found";
         return false;
@@ -283,8 +347,17 @@ bool Figure::Load(ID3D11Device* device, const std::wstring& path, bool keyWhite)
     std::vector<unsigned char> pixels;
     int width = 0;
     int height = 0;
-    if (!DecodePng(resolved, pixels, width, height, m_error)) return false;
-    if (keyWhite) KeyWhiteBackground(pixels, width, height);
+    if (!DecodePng(resolved, pixels, width, height, m_error)) {
+        const std::wstring fallback = DefaultPath();
+        if (fallback != resolved && FileExists(fallback) &&
+            DecodePng(fallback, pixels, width, height, m_error)) {
+            resolved = fallback;
+        } else {
+            return false;
+        }
+    }
+    if (mode == Mode::CutWhite) KeyWhiteBackground(pixels, width, height);
+    if (mode == Mode::Ink) InkToAlpha(pixels, width, height);
 
     ID3D11ShaderResourceView* view = nullptr;
     if (!CreateTexture(device, pixels, width, height, &view, m_error)) return false;

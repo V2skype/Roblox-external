@@ -17,6 +17,10 @@ struct Config {
     bool speedEnabled = false;
     float speedValue = 100.0f;
     int speedKey = VK_F2;
+    // Method names and their behaviour are taken from the reference tool in the 5:54 recording:
+    // 0 = Velocity (AssemblyLinearVelocity), 1 = Position (root CFrame translation), 2 = Slippery
+    // (velocity along the move direction with WalkSpeed left alone, so momentum is kept).
+    int speedMethod = 0;
     // Measured 2026-12-06: Walkspeed alone gets the client kicked; writing WalkspeedCheck in
     // lockstep keeps it alive, so it defaults to on.
     bool syncWalkSpeedCheck = true;
@@ -28,6 +32,8 @@ struct Config {
     bool hideSelfWithFly = true;  // engage automatically while fly is on
     float flySpeed = 60.0f;
     int flyKey = VK_F3;
+    // 0 = Velocity (AssemblyLinearVelocity, the proven path), 1 = Position (root CFrame translation).
+    int flyMethod = 0;
 
     // Jump power. Written to Humanoid.JumpPower. This build exposes no JumpPowerCheck field (only
     // WalkSpeed has a lockstep check at 0x39C), so the write is unverified in game and off by
@@ -154,7 +160,7 @@ struct Config {
     float aimHmnDuration = 1.0f;  // >1 slower, <1 faster
 
     // ---- menu appearance ----------------------------------------------------
-    int uiAccent = 0xB607AE;     // 0xRRGGBB, used by every active control
+    int uiAccent = 0xE4B85F;     // 0xRRGGBB, used by every active control
     float uiOpacity = 0.94f;     // window + panel background alpha (the "glass" slider)
     float uiRounding = 6.0f;     // panel / field corner radius, px
     bool uiHighlight = true;     // 1 px accent line along the top of the menu
@@ -162,13 +168,13 @@ struct Config {
     // Palette tokens. The token set and its presets live in the Rust core (core/src/theme.rs);
     // these are the persisted values so a restart reproduces the menu exactly. The accent token is
     // uiAccent above, kept separate so an ini written before the token set still loads its accent.
-    int uiColorBackground = 0x18171D;
-    int uiColorPanel = 0x212025;
-    int uiColorField = 0x1C1B22;
-    int uiColorBorder = 0x2D2C31;
-    int uiColorBorderStrong = 0x37363C;
-    int uiColorText = 0xD4D3DA;
-    int uiColorMuted = 0x8A898F;
+    int uiColorBackground = 0x121017;
+    int uiColorPanel = 0x1A1820;
+    int uiColorField = 0x15131A;
+    int uiColorBorder = 0x2C2833;
+    int uiColorBorderStrong = 0x3F3948;
+    int uiColorText = 0xF0E9DD;
+    int uiColorMuted = 0x9C94A2;
     int uiThemePreset = 0;  // last built-in preset applied, shown by the appearance combo
 
     // ILLUMINATI HUD shell drawn over the game while the menu is closed: the top-left info
@@ -245,6 +251,23 @@ struct Config {
     float worldBrightness = 2.0f;   // Roblox default is 1; >1 flattens the scene light
     bool worldClockEnabled = false;
     float worldClockTime = 12.0f;   // 0..24 hours
+    // Lighting.ExposureCompensation. The reference menu exposes it as "Custom Exposure".
+    bool worldExposureEnabled = false;
+    float worldExposure = 2.0f;     // 0..5
+
+    // Camera modification: Camera.FieldOfView in degrees, the "Camera Modification" panel.
+    bool worldFovEnabled = false;
+    float worldFov = 70.0f;         // 20..120 degrees
+
+    // ---- target hovering (CHARACTER tab) ------------------------------------
+    // Soft cursor pull toward the character nearest to the cursor inside `hoverRadius` pixels,
+    // `hoverSpeed` pixels per tick. Method 0 is "Closest To Mouse", the only method the reference
+    // menu lists.
+    bool hoverEnabled = false;
+    bool hoverCircle = false;       // draw a ring on the hover target
+    int hoverMethod = 0;
+    float hoverRadius = 10.0f;      // pixels around the cursor
+    float hoverSpeed = 5.0f;        // pixels per tick
 
     bool allowOtherBuild = false;
 

@@ -97,6 +97,8 @@ void Config::Load(const std::filesystem::path& path) {
             try { speedValue = std::clamp(std::stof(value), 1.0f, 1000.0f); } catch (...) {}
         } else if (key == "speed_key") {
             try { const int vk = std::stoi(value, nullptr, 0); if (vk > 0 && vk < 256) speedKey = vk; } catch (...) {}
+        } else if (key == "speed_method") {
+            try { speedMethod = std::clamp(std::stoi(value, nullptr, 0), 0, 2); } catch (...) {}
         } else if (key == "sync_walkspeed_check") {
             syncWalkSpeedCheck = ParseBool(value);
         } else if (key == "fly_enabled") {
@@ -109,6 +111,8 @@ void Config::Load(const std::filesystem::path& path) {
             hideSelfWithFly = ParseBool(value);
         } else if (key == "fly_key") {
             try { const int vk = std::stoi(value, nullptr, 0); if (vk > 0 && vk < 256) flyKey = vk; } catch (...) {}
+        } else if (key == "fly_method") {
+            try { flyMethod = std::clamp(std::stoi(value, nullptr, 0), 0, 1); } catch (...) {}
         } else if (key == "esp_enabled") {
             espEnabled = ParseBool(value);
         } else if (key == "esp_key") {
@@ -236,6 +240,24 @@ void Config::Load(const std::filesystem::path& path) {
             worldClockEnabled = ParseBool(value);
         } else if (key == "world_clock_time") {
             try { worldClockTime = std::clamp(std::stof(value), 0.0f, 24.0f); } catch (...) {}
+        } else if (key == "world_exposure_enabled") {
+            worldExposureEnabled = ParseBool(value);
+        } else if (key == "world_exposure") {
+            try { worldExposure = std::clamp(std::stof(value), 0.0f, 5.0f); } catch (...) {}
+        } else if (key == "world_fov_enabled") {
+            worldFovEnabled = ParseBool(value);
+        } else if (key == "world_fov") {
+            try { worldFov = std::clamp(std::stof(value), 20.0f, 120.0f); } catch (...) {}
+        } else if (key == "hover_enabled") {
+            hoverEnabled = ParseBool(value);
+        } else if (key == "hover_circle") {
+            hoverCircle = ParseBool(value);
+        } else if (key == "hover_method") {
+            try { hoverMethod = std::clamp(std::stoi(value, nullptr, 0), 0, 0); } catch (...) {}
+        } else if (key == "hover_radius") {
+            try { hoverRadius = std::clamp(std::stof(value), 2.0f, 400.0f); } catch (...) {}
+        } else if (key == "hover_speed") {
+            try { hoverSpeed = std::clamp(std::stof(value), 0.5f, 40.0f); } catch (...) {}
         } else if (key == "jump_enabled") {
             jumpEnabled = ParseBool(value);
         } else if (key == "jump_power") {
@@ -437,10 +459,12 @@ void Config::Save(const std::filesystem::path& path) const {
     Put("speed_enabled", (speedEnabled ? 1 : 0));
     Put("speed_value", speedValue);
     Put("speed_key", speedKey);
+    Put("speed_method", speedMethod);
     Put("sync_walkspeed_check", (syncWalkSpeedCheck ? 1 : 0));
     Put("fly_enabled", (flyEnabled ? 1 : 0));
     Put("fly_speed", flySpeed);
     Put("fly_key", flyKey);
+    Put("fly_method", flyMethod);
     Put("hide_self", (hideSelfEnabled ? 1 : 0));
     Put("hide_self_with_fly", (hideSelfWithFly ? 1 : 0));
     Put("esp_enabled", (espEnabled ? 1 : 0));
@@ -524,6 +548,15 @@ void Config::Save(const std::filesystem::path& path) const {
     Put("world_brightness", worldBrightness);
     Put("world_clock_enabled", (worldClockEnabled ? 1 : 0));
     Put("world_clock_time", worldClockTime);
+    Put("world_exposure_enabled", (worldExposureEnabled ? 1 : 0));
+    Put("world_exposure", worldExposure);
+    Put("world_fov_enabled", (worldFovEnabled ? 1 : 0));
+    Put("world_fov", worldFov);
+    Put("hover_enabled", (hoverEnabled ? 1 : 0));
+    Put("hover_circle", (hoverCircle ? 1 : 0));
+    Put("hover_method", hoverMethod);
+    Put("hover_radius", hoverRadius);
+    Put("hover_speed", hoverSpeed);
     Put("jump_enabled", (jumpEnabled ? 1 : 0));
     Put("jump_power", jumpPower);
     Put("jump_key", jumpKey);

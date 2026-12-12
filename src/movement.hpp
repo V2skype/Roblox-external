@@ -24,6 +24,10 @@ private:
     uintptr_t m_speedHumanoid = 0;
     float m_originalSpeed = 0.0f;
     double m_lastSpeedWrite = -1.0;
+    // Method last applied to WalkSpeed, so switching Velocity -> Position rolls the write back
+    // instead of leaving a modified WalkSpeed behind.
+    int m_speedMethodApplied = 0;
+    double m_lastTick = -1.0;
 
     bool m_flyActive = false;
     uintptr_t m_flyHumanoid = 0;

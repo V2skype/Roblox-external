@@ -48,15 +48,28 @@ pub const TOKEN_NAMES: [&str; TOKEN_COUNT] = [
     "Muted text",
 ];
 
-/// The palette measured off the reference menu: window band #18171D, panels #212025, fields
-/// #1C1B22, borders #2D2C31 / #37363C, muted #8A898F, magenta accent #B607AE.
+/// The default palette, sampled from the artwork the tool ships as its character figure: cream-gold
+/// hair (225, 221, 186), a slate-violet outfit (102, 96, 112) and pale warm skin. Window #121017,
+/// panels #1A1820, fields #15131A, borders #2C2833 / #3F3948, muted #9C94A2, accent #E4B85F.
 pub const DEFAULT_TOKENS: [u32; TOKEN_COUNT] = [
+    0x121017, 0x1A1820, 0x15131A, 0x2C2833, 0x3F3948, 0xE4B85F, 0xF0E9DD, 0x9C94A2,
+];
+
+/// The measured magenta palette the menu used before the figure theme, kept as a preset so the old
+/// look is one click away and an ini written by an older build still resolves to it.
+pub const ILLUMINATI_TOKENS: [u32; TOKEN_COUNT] = [
     0x18171D, 0x212025, 0x1C1B22, 0x2D2C31, 0x37363C, 0xB607AE, 0xD4D3DA, 0x8A898F,
 ];
 
-/// Built-in presets. The first one is the measured default, so "reset" is just applying preset 0.
-pub const PRESETS: [(&str, [u32; TOKEN_COUNT]); 7] = [
-    ("Illuminati", DEFAULT_TOKENS),
+/// The blue palette the menu carried briefly, kept last so its preset index is stable.
+pub const SAPPHIRE_TOKENS: [u32; TOKEN_COUNT] = [
+    0x0F141C, 0x161E2A, 0x111823, 0x24303F, 0x31435A, 0x3FA9F5, 0xDCE7F5, 0x7F92A8,
+];
+
+/// Built-in presets. The first one is the default, so "reset" is just applying preset 0.
+pub const PRESETS: [(&str, [u32; TOKEN_COUNT]); 9] = [
+    ("Aurelia", DEFAULT_TOKENS),
+    ("Illuminati", ILLUMINATI_TOKENS),
     (
         "AMOLED",
         [0x000000, 0x0B0B0E, 0x121216, 0x1E1E23, 0x2B2B31, 0xB607AE, 0xE8E7EE, 0x7C7B84],
@@ -81,6 +94,7 @@ pub const PRESETS: [(&str, [u32; TOKEN_COUNT]); 7] = [
         "Mono",
         [0x141416, 0x1D1D20, 0x171719, 0x2A2A2E, 0x35353A, 0xD4D3DA, 0xEDECF1, 0x8F8E95],
     ),
+    ("Sapphire", SAPPHIRE_TOKENS),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,16 +256,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_the_measured_palette() {
+    fn default_is_the_figure_palette() {
         let theme = Theme::new();
-        assert_eq!(theme.token(ACCENT), Some(0xB607AE));
-        assert_eq!(theme.token(BACKGROUND), Some(0x18171D));
+        assert_eq!(theme.token(ACCENT), Some(0xE4B85F));
+        assert_eq!(theme.token(BACKGROUND), Some(0x121017));
+    }
+
+    #[test]
+    fn the_sapphire_palette_is_still_available() {
+        assert_eq!(
+            Theme::from_preset(PRESETS.len() - 1).unwrap().tokens(),
+            SAPPHIRE_TOKENS
+        );
+    }
+
+    #[test]
+    fn the_measured_magenta_palette_is_still_a_preset() {
+        assert_eq!(Theme::from_preset(1).unwrap().tokens(), ILLUMINATI_TOKENS);
     }
 
     #[test]
     fn accent_bright_matches_the_cpp_arithmetic() {
-        // #B607AE + 0.11 / 0.08 / 0.11, rounded to 8-bit, is the value the C++ helper produced.
-        assert_eq!(Theme::new().accent_bright(), 0xD21BCA);
+        // #E4B85F + 0.11 / 0.08 / 0.11, rounded to 8-bit (255, 204, 123) is what the C++ fallback
+        // multiplies into the hover and slider colours.
+        assert_eq!(Theme::new().accent_bright(), 0xFFCC7B);
     }
 
     #[test]
@@ -283,11 +311,11 @@ mod tests {
         let path = dir.join("round_trip.theme");
 
         let mut source = Theme::new();
-        source.apply_preset(2); // Violet
+        source.apply_preset(3); // Violet
         source.set_token(TEXT, 0x010203);
         source.save(&path).unwrap();
 
-        let mut loaded = Theme::from_preset(5).unwrap(); // Ember, so the load really overwrites
+        let mut loaded = Theme::from_preset(6).unwrap(); // Ember, so the load really overwrites
         let applied = loaded.load(&path).unwrap();
         assert_eq!(applied, TOKEN_COUNT);
         assert_eq!(loaded.tokens(), source.tokens());
@@ -306,7 +334,7 @@ mod tests {
         let applied = theme.load(&path).unwrap();
         assert_eq!(applied, 1);
         assert_eq!(theme.token(ACCENT), Some(0x123456));
-        assert_eq!(theme.token(BORDER), Some(0x2D2C31));
+        assert_eq!(theme.token(BORDER), Some(0x2C2833));
 
         let _ = std::fs::remove_file(&path);
     }

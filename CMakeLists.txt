@@ -161,6 +161,8 @@ add_executable(roblox_external WIN32
     src/events.hpp
     src/hitsound.cpp
     src/hitsound.hpp
+    src/hover.cpp
+    src/hover.hpp
     src/hitmarker.cpp
     src/hitmarker.hpp
     src/notifications.cpp
@@ -285,5 +287,19 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/figure_girl.png")
             "$<TARGET_FILE_DIR:roblox_external>/assets/figure_girl.png"
         VERBATIM)
 endif()
+
+# Ship the branded seal next to the overlay, which is where Figure::SealPath looks. Without this the
+# menu and the top pill silently fall back to the vector eye instead of the shipped engraving.
+foreach(_ill_seal IN ITEMS "emblem_mark" "emblem" "logo")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/${_ill_seal}.png")
+        add_custom_command(TARGET roblox_external POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:roblox_external>/assets"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/${_ill_seal}.png"
+                "$<TARGET_FILE_DIR:roblox_external>/assets/${_ill_seal}.png"
+            VERBATIM)
+    endif()
+endforeach()
 
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT roblox_external)

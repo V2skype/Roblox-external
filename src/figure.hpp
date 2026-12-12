@@ -25,6 +25,12 @@ public:
     bool EnsureLoaded(ID3D11Device* device, const std::wstring& path, bool keyWhite);
     bool Reload(ID3D11Device* device, const std::wstring& path, bool keyWhite);
 
+    // Same decode path, but the image is turned into a white-on-transparent stamp: the paper is
+    // dropped and the ink decides the alpha. The engraved seal artwork arrives on white, which on
+    // the dark menu would draw as a white block; this keeps the engraving and loses the paper, so
+    // the mark can be tinted like the rest of the UI.
+    bool EnsureLoadedInk(ID3D11Device* device, const std::wstring& path);
+
     void Release();
 
     ImTextureID Texture() const {
@@ -39,12 +45,18 @@ public:
     // Figure file next to the overlay exe: <exe dir>\assets\figure_girl.png, falling back to the
     // other usual names in the same folder.
     static std::wstring DefaultPath();
+    // Engraved seal shipped with the overlay: <exe dir>\assets\emblem_mark.png, then emblem.png and
+    // logo.png. Empty when none of them exist.
+    static std::wstring SealPath();
     // A figure path from the ini may be relative; it is resolved against the exe folder first and
     // then left as it is. Returns an empty string when the file does not exist.
     static std::wstring ResolvePath(const std::wstring& path);
 
 private:
-    bool Load(ID3D11Device* device, const std::wstring& path, bool keyWhite);
+    // 0 = as decoded, 1 = cut a plain white background out, 2 = ink-to-alpha stamp.
+    enum class Mode { Keep = 0, CutWhite = 1, Ink = 2 };
+    bool EnsureLoadedInkOrCut(ID3D11Device* device, const std::wstring& path, Mode mode);
+    bool Load(ID3D11Device* device, const std::wstring& path, Mode mode);
 
     ID3D11Device* m_device = nullptr;
     ID3D11ShaderResourceView* m_view = nullptr;
@@ -53,7 +65,7 @@ private:
     std::wstring m_path;
     std::wstring m_attemptedPath;
     ID3D11Device* m_attemptedDevice = nullptr;
-    bool m_attemptedKeyWhite = false;
+    Mode m_attemptedMode = Mode::CutWhite;
     bool m_attempted = false;
     std::string m_error;
 };
