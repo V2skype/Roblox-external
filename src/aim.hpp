@@ -110,7 +110,12 @@ private:
     //     so a failed roll is undone within one frame of the click instead of one UI tick later.
     //   * method 1: camera flash fallback, only for clients where MouseService does not resolve.
     //     It writes the aimed CFrame for 12 ms; the view visibly turns, so it is not silent.
-    bool SilentArm(Game& game, float width, float height, const Vec3& point, int chance);
+    // `cursorX`/`cursorY` are the player's real cursor in client pixels. They are what the
+    // MousePosition field is checked against before anything is written: a field that does not
+    // hold the cursor is not MousePosition on this build, and writing screen points into it is
+    // both useless and the most likely way to corrupt the service.
+    bool SilentArm(Game& game, float width, float height, float cursorX, float cursorY,
+                   const Vec3& point, int chance);
     bool SilentCameraShot(Game& game, const Vec3& point);
     // Stops pinning and puts the real mouse position back. Safe to call when not armed.
     void SilentDisarm(Game& game, bool writeBack);
@@ -165,6 +170,15 @@ private:
     // Set by the writer thread when the MousePosition field never changes under pinning: the field
     // is not driven by the client on this build, so silent aim disarms rather than writing into it.
     std::atomic<bool> m_silentFieldDead{false};
+    // Last time the field failed the "does it hold the cursor" check. The check is retried after a
+    // short cooldown instead of being disabled for the session, because the client only refreshes
+    // MousePosition while it has focus and the cursor is over the viewport.
+    double m_silentMismatchAt = -1.0;
+    // Byte offset inside MouseService that was shown to hold the cursor. 0 means "not resolved";
+    // the dumped offset is tried first and the object is scanned only when it fails, so a build
+    // whose layout moved still gets a working pin instead of writing into the wrong field.
+    std::atomic<uintptr_t> m_silentOffset{0};
+    uintptr_t m_silentService = 0;  // service object the offset above was resolved against
     std::atomic<unsigned long> m_silentWindows{0};
     HWND m_window = nullptr;  // last window Tick ran for, used to restore the real mouse position
 

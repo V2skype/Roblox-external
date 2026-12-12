@@ -1851,7 +1851,9 @@ bool WithinObject(uintptr_t base, std::size_t span, uintptr_t address, std::size
 
 bool Game::CameraStillCurrent() const {
     const double now = static_cast<double>(GetTickCount64()) * 0.001;
-    if (m_writeCameraAt >= 0.0 && now - m_writeCameraAt < 0.015) return m_writeCameraOk;
+    // 5 ms, not 15: the camera writer runs at 200 Hz, so a 15 ms cache let up to three writes land
+    // after the camera object had already been replaced by a respawn.
+    if (m_writeCameraAt >= 0.0 && now - m_writeCameraAt < 0.005) return m_writeCameraOk;
     m_writeCameraAt = now;
     uintptr_t camera = 0;
     m_writeCameraOk = m_status.workspace != 0 &&

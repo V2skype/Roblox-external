@@ -59,6 +59,34 @@ bool Usable(const Game& game, const Entity& entity) {
     return parts::Finite(entity.center);
 }
 
+// A field holds the cursor when its two floats are the cursor's client position. The tolerance is
+// a few pixels because the client only refreshes MousePosition when the mouse moves, so the value
+// can lag the real cursor by a frame or two.
+bool TracksCursor(const float pair[2], float cursorX, float cursorY) {
+    if (!std::isfinite(pair[0]) || !std::isfinite(pair[1])) return false;
+    return std::fabs(pair[0] - cursorX) <= 4.0f && std::fabs(pair[1] - cursorY) <= 4.0f;
+}
+
+// Scans the MouseService object for the Vector2 that holds the cursor. Returns false unless
+// exactly one aligned pair matches, so an ambiguous object is refused rather than guessed at.
+bool FindCursorField(const Game& game, uintptr_t service, float cursorX, float cursorY,
+                     uintptr_t& offset) {
+    unsigned char block[0x200]{};
+    if (!game.ReadBytes(service, block, sizeof(block))) return false;
+    uintptr_t found = 0;
+    int matches = 0;
+    for (std::size_t at = 0; at + sizeof(float) * 2 <= sizeof(block); at += sizeof(float)) {
+        float pair[2];
+        std::memcpy(pair, block + at, sizeof(pair));
+        if (!TracksCursor(pair, cursorX, cursorY)) continue;
+        found = at;
+        ++matches;
+    }
+    if (matches != 1) return false;
+    offset = found;
+    return true;
+}
+
 bool TeamAllows(const Game& game, const Entity& entity) {
     const GameStatus& status = game.Status();
     if (!status.localTeamKnown || status.localTeam == 0) return true;
@@ -341,7 +369,8 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
         }
         m_silentReal[0] = cursorX;
         m_silentReal[1] = cursorY;
-        if (!SilentArm(game, width, height, bestPoint, config.aimHitChance)) return;
+        if (!SilentArm(game, width, height, cursorX, cursorY, bestPoint, config.aimHitChance))
+            return;
         static char silentBuffer[112];
         const int clickResult = m_silentClickResult.load(std::memory_order_relaxed);
         const char* verdict = clickResult < 0 ? ", no click yet"
@@ -562,7 +591,8 @@ void Aimbot::SilentWriterLoop() {
             continue;
         }
         const uintptr_t service = m_silentGame->MouseServiceAddress();
-        if (service == 0 || address != service + RbxOffsets::MouseServiceMousePosition) {
+        const uintptr_t offset = m_silentOffset.load(std::memory_order_relaxed);
+        if (service == 0 || offset == 0 || address != service + offset) {
             std::lock_guard<std::mutex> lock(m_silentWrite.mutex);
             m_silentWrite.active = false;
             Sleep(1);
@@ -612,18 +642,29 @@ void Aimbot::SilentWriterLoop() {
         wasDown = down;
 
         if (!suppressed) {
-            m_silentGame->WriteTagged(Game::WriteTag::Silent, address, value, sizeof(value));
-            lastWritten[0] = value[0];
-            lastWritten[1] = value[1];
-            haveWritten = true;
+            // Skip the write when the field already holds our pair. The client rewrites it from
+            // real input on every frame it processes, so a value still in place means nothing has
+            // overwritten it since the last pass and writing it again changes nothing. This is
+            // what keeps a held target from turning into a blind 125 Hz hammer.
+            float back[2]{};
+            const bool already = m_silentGame->ReadBytes(address, back, sizeof(back)) &&
+                                 std::fabs(back[0] - value[0]) < 0.01f &&
+                                 std::fabs(back[1] - value[1]) < 0.01f;
+            if (!already) {
+                m_silentGame->WriteTagged(Game::WriteTag::Silent, address, value, sizeof(value));
+                lastWritten[0] = value[0];
+                lastWritten[1] = value[1];
+                haveWritten = true;
+            }
         }
         // A suppressed click is not re-pinned: the failed roll already put the remembered position
         // back at the button edge, and continuing to write it here would freeze the field for the
         // whole click, so a normal flick during that shot would be ignored by the client.
         //
-        // Pacer: 8 ms between writes (125 Hz) is above any client frame rate this field is read at,
-        // while staying two orders of magnitude below the previous 1 ms spin.
-        Sleep(8);
+        // Pacer: the field only has to be correct in the frame the client samples it for the shot,
+        // which is while the fire button is down, so that window gets 2 ms (500 Hz). Between
+        // clicks 16 ms is plenty and drops the write rate to about 60/s.
+        Sleep(down ? 2 : 16);
     }
 }
 
@@ -766,6 +807,17 @@ bool Aimbot::CameraStep(Game& game, const Config& config, const Vec3& point, con
         m_cameraThread = std::thread(&Aimbot::CameraWriterLoop, this);
     }
 
+    // Keep the eye on the player. The session origin was captured once, when the camera was
+    // detached; leaving it there freezes the view in place while the character walks away, which
+    // is exactly the "camera aim glitches out" symptom. The engine's camera sits at the head, so
+    // the local character's head point is the origin to hold for the whole session.
+    for (const Entity& entity : game.Entities()) {
+        if (!entity.isLocal) continue;
+        const Vec3 head = parts::PointFor(entity, 0);
+        if (parts::Finite(head)) m_cameraSession.origin = head;
+        break;
+    }
+
     Vec3 target = point - m_cameraSession.origin;
     if (!Normalize(target)) {
         // The camera was already detached above; put it back rather than leave it scriptable.
@@ -858,7 +910,8 @@ bool Aimbot::RollChancePercent(int chance) {
 // Both keep the saved bytes and put them back: on release, on focus loss, on a respawn (the
 // address is revalidated before the restore) and on shutdown. Nothing stays written between ticks.
 
-bool Aimbot::SilentArm(Game& game, float width, float height, const Vec3& point, int chance) {
+bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, float cursorY,
+                       const Vec3& point, int chance) {
     const uintptr_t service = game.MouseServiceAddress();
     if (service == 0) {
         g_state = "silent: MouseService not resolved";
@@ -879,7 +932,58 @@ bool Aimbot::SilentArm(Game& game, float width, float height, const Vec3& point,
         return false;
     }
 
-    const uintptr_t address = service + RbxOffsets::MouseServiceMousePosition;
+    // Resolve which field in the service holds the cursor. The dumped offset is tried first; when
+    // it does not hold the cursor the object is scanned for the pair that does. Nothing is written
+    // until a field has been shown to hold the cursor, because (0, 0) passes every plausibility
+    // check and writing screen points into an unrelated field is the most likely way to corrupt
+    // the service.
+    if (m_silentService != service) {
+        m_silentService = service;
+        m_silentOffset.store(0, std::memory_order_relaxed);
+        m_silentFieldDead.store(false, std::memory_order_relaxed);
+        m_silentMismatchAt = -1.0;
+    }
+    uintptr_t offset = m_silentOffset.load(std::memory_order_relaxed);
+    if (offset == 0) {
+        const double nowSeconds = static_cast<double>(GetTickCount64()) * 0.001;
+        if (m_silentMismatchAt >= 0.0 && nowSeconds - m_silentMismatchAt < 2.0) {
+            g_state = "silent: no field holds the cursor";
+            return false;
+        }
+        uintptr_t resolved = RbxOffsets::MouseServiceMousePosition;
+        float probe[2]{0.0f, 0.0f};
+        const bool dumpedHoldsCursor = game.ReadBytes(service + resolved, probe, sizeof(probe)) &&
+                                       TracksCursor(probe, cursorX, cursorY);
+        if (!dumpedHoldsCursor) {
+            uintptr_t found = 0;
+            if (FindCursorField(game, service, cursorX, cursorY, found)) {
+                resolved = found;
+                static char foundNote[192];
+                std::snprintf(foundNote, sizeof(foundNote),
+                              "MousePosition resolved by scan at +0x%llX (dumped +0x%llX holds "
+                              "%.0f, %.0f, not the cursor)",
+                              static_cast<unsigned long long>(found),
+                              static_cast<unsigned long long>(RbxOffsets::MouseServiceMousePosition),
+                              static_cast<double>(probe[0]), static_cast<double>(probe[1]));
+                m_silentNote = foundNote;
+            } else {
+                m_silentMismatchAt = nowSeconds;
+                g_state = "silent: no field holds the cursor";
+                static char mismatchNote[224];
+                std::snprintf(mismatchNote, sizeof(mismatchNote),
+                              "no Vector2 in MouseService matches the cursor at %.0f, %.0f "
+                              "(dumped +0x%llX holds %.0f, %.0f) - nothing was written",
+                              static_cast<double>(cursorX), static_cast<double>(cursorY),
+                              static_cast<unsigned long long>(RbxOffsets::MouseServiceMousePosition),
+                              static_cast<double>(probe[0]), static_cast<double>(probe[1]));
+                m_silentNote = mismatchNote;
+                return false;
+            }
+        }
+        offset = resolved;
+        m_silentOffset.store(offset, std::memory_order_relaxed);
+    }
+    const uintptr_t address = service + offset;
     // A new MouseService object is a fresh chance for the field to be live: clear the verdict the
     // writer thread reached for the previous one.
     if (m_silentMouseAddress != 0 && m_silentMouseAddress != address)
@@ -890,7 +994,8 @@ bool Aimbot::SilentArm(Game& game, float width, float height, const Vec3& point,
         if (m_silentMouseActive) SilentDisarm(game, true);
         g_state = "silent: MousePosition not live on this build";
         m_silentNote =
-            "MouseService+0xBC never changes under pinning; the client does not drive this field here";
+            "the resolved MousePosition field never changes under pinning; the client does not "
+            "drive it here";
         return false;
     }
     if (!m_silentMouseActive || m_silentMouseAddress != address) {
@@ -906,16 +1011,17 @@ bool Aimbot::SilentArm(Game& game, float width, float height, const Vec3& point,
         if (!std::isfinite(saved[0]) || !std::isfinite(saved[1]) || saved[0] < -4096.0f ||
             saved[1] < -4096.0f || saved[0] > 32768.0f || saved[1] > 32768.0f) {
             g_state = "silent: MousePosition implausible";
-            m_silentNote = "offset 0xBC does not hold a Vector2 on this build";
+            m_silentNote = "the resolved field does not hold a Vector2 on this build";
             return false;
         }
+
         m_silentMouseSaved[0] = saved[0];
         m_silentMouseSaved[1] = saved[1];
         m_silentMouseAddress = address;
         m_silentMouseActive = true;
         static char savedNote[128];
         std::snprintf(savedNote, sizeof(savedNote), "pinning MouseService+0x%llX (was %.0f, %.0f)",
-                      static_cast<unsigned long long>(service),
+                      static_cast<unsigned long long>(offset),
                       static_cast<double>(saved[0]), static_cast<double>(saved[1]));
         m_silentNote = savedNote;
     }
@@ -971,7 +1077,11 @@ void Aimbot::SilentDisarm(Game& game, bool writeBack) {
         m_silentNote = "released, restore skipped (no write access)";
         return;
     }
-    if (address != service + RbxOffsets::MouseServiceMousePosition) {
+    // The offset is the one the pin was resolved against, which is not necessarily the dumped one
+    // (see SilentArm). Comparing against the dumped offset here skipped the restore on a build
+    // where the scan found the field, leaving the cursor pinned after the aim was released.
+    const uintptr_t offset = m_silentOffset.load(std::memory_order_relaxed);
+    if (offset == 0 || address != service + offset) {
         m_silentNote = "released, restore skipped (service changed)";
         return;
     }
@@ -1078,7 +1188,14 @@ bool Aimbot::SilentCameraShot(Game& game, const Vec3& point) {
     Sleep(12);
 
     // Restore only into the same camera object: after a respawn the old address may be reused.
-    if (game.Status().camera != address) {
+    // The status snapshot can be up to one refresh old, so the live Workspace.CurrentCamera is
+    // read here instead of trusting it.
+    uintptr_t currentCamera = 0;
+    const bool sameCamera =
+        game.Status().workspace != 0 &&
+        game.Read(game.Status().workspace + RbxOffsets::WorkspaceCurrentCamera, currentCamera) &&
+        currentCamera == address;
+    if (!sameCamera) {
         g_state = "silent: camera changed, restore skipped";
         return false;
     }
@@ -1108,6 +1225,19 @@ void Aimbot::CameraRelease(Game& game) {
     if (session.address == 0 || game.Status().camera != session.address || !game.CanWrite()) return;
 
     if (session.frameKnown) {
+        // The saved frame carries the eye position from when the aim started. Restoring it as-is
+        // snaps the view back to where the player stood at that moment; the rotation is what the
+        // restore is for, so the translation is replaced with the current head position.
+        for (const Entity& entity : game.Entities()) {
+            if (!entity.isLocal) continue;
+            const Vec3 head = parts::PointFor(entity, 0);
+            if (parts::Finite(head)) {
+                session.frame[9] = head.x;
+                session.frame[10] = head.y;
+                session.frame[11] = head.z;
+            }
+            break;
+        }
         game.WriteTagged(Game::WriteTag::Camera, session.address + RbxOffsets::CameraRotation,
                          session.frame, sizeof(session.frame));
     }

@@ -3021,6 +3021,10 @@ std::string App::BuildDiagnostics() {
            << AimStateName() << " fov " << Fmt("%.0f", m_config.aimFov) << " smooth "
            << Fmt("%.1f", m_config.aimSmooth) << " max " << Fmt("%.0f", m_config.aimMaxDistance)
            << "\n";
+    // Silent aim: the note names the field it resolved (or why it refused to write), which is the
+    // one thing that cannot be told from the outside when the pin does nothing.
+    report << "silent       : " << m_aimbot.SilentNote() << " | windows "
+           << m_aimbot.SilentWindows() << "\n";
     report << "reads        : " << m_game.ReadCallCount() << " total, "
            << Fmt("%.0f", m_performance.ReadsPerSecond()) << "/s\n";
     report << "writes       : " << m_game.WriteCount() << " total, "
