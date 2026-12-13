@@ -1,0 +1,10 @@
+elevated: True
+SeDebugPrivilege: True (enabled)
+system handles: 166571
+handles held by pid 2412: 974
+ * handle 0xD60 -> pid 24448 C:\Users\janos\AppData\Local\Bloxstrap\Versions\version-70bb79661b974de9\RobloxPlayerBeta.exe
+       access VM_OPERATION,VM_READ,VM_WRITE,QUERY_INFORMATION,SET_INFORMATION (0x1438)
+ * handle 0xE2C -> pid 24448 C:\Users\janos\AppData\Local\Bloxstrap\Versions\version-70bb79661b974de9\RobloxPlayerBeta.exe
+       access ALL_ACCESS(0x1FFFFF) (0x1FFFFF)
+duplicates failed: 222, non-process handles: 750
+process handles reported: 2

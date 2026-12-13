@@ -17,3 +17,7 @@ write_journal*.txt
 # Screenshots / capture output (keep the shipped figure art)
 *.png
 !assets/*.png
+
+# Python bytecode from the diagnostic tools
+__pycache__/
+*.pyc
