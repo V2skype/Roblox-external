@@ -1,4 +1,4 @@
-//! ILLUMINATI core.
+//! MOCHA core.
 //!
 //! The overlay keeps its Win32 + D3D11 shell and its ImGui front end. This crate takes over the
 //! parts that are pure state and therefore testable without a game: the configuration document,

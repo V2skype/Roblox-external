@@ -253,6 +253,28 @@ void HitSound::Observe(const Config& config, const Entity& entity, double now, b
     }
 }
 
+void HitSound::NoteSilentHit(const Config& config, const HitEvent& event) {
+    if (m_shutdown) return;
+    // The hit marker and kill counter consume the queue whether or not sound is enabled, so the
+    // event is always queued; only playback is gated on the config.
+    if (m_events.size() >= 64) m_events.pop_front();
+    m_events.push_back(event);
+
+    // 50 ms between silent-aim hit sounds, the same debounce the reference loop keeps before it
+    // plays PlaySound on a health drop.
+    const DWORD now = GetTickCount();
+    if (m_lastSilentSound != 0 && now - m_lastSilentSound < 50) return;
+    if (event.killed) {
+        if (!config.killsoundEnabled) return;
+        PlayKillSound(config);
+        m_lastSilentSound = now;
+    } else {
+        if (!config.hitsoundEnabled) return;
+        PlayHitSound(config);
+        m_lastSilentSound = now;
+    }
+}
+
 bool HitSound::PopEvent(HitEvent& out) {
     if (m_events.empty()) return false;
     out = m_events.front();

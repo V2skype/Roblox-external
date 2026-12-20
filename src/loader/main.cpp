@@ -1,6 +1,6 @@
-// ILLUMINATI loader.
+// MOCHA loader.
 //
-// A standalone launcher that sits next to roblox_external.exe, lets the user pick user mode or
+// A standalone launcher that sits next to mocha.exe, lets the user pick user mode or
 // kernel mode, and starts the overlay with that choice. It touches nothing in the game: the mode
 // is a command-line flag, and the overlay refuses kernel mode when the driver is not answering.
 
@@ -23,8 +23,8 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg
 
 namespace {
 
-constexpr wchar_t kWindowClass[] = L"IlluminatiLoaderWindow";
-constexpr wchar_t kWindowTitle[] = L"ILLUMINATI";
+constexpr wchar_t kWindowClass[] = L"MochaLoaderWindow";
+constexpr wchar_t kWindowTitle[] = L"MOCHA";
 constexpr int kWidth = 660;
 constexpr int kHeight = 480;
 
@@ -131,6 +131,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    // Resource 1 is the Mocha icon compiled in from assets/mocha.ico.
+    wc.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                            GetSystemMetrics(SM_CXICON),
+                                            GetSystemMetrics(SM_CYICON), 0));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                              GetSystemMetrics(SM_CXSMICON),
+                                              GetSystemMetrics(SM_CYSMICON), 0));
     wc.lpszClassName = kWindowClass;
     if (RegisterClassExW(&wc) == 0) return 1;
 

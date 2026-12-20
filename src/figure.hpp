@@ -45,8 +45,8 @@ public:
     // Figure file next to the overlay exe: <exe dir>\assets\figure_girl.png, falling back to the
     // other usual names in the same folder.
     static std::wstring DefaultPath();
-    // Engraved seal shipped with the overlay: <exe dir>\assets\emblem_mark.png, then emblem.png and
-    // logo.png. Empty when none of them exist.
+    // Mocha brand mark shipped with the overlay: <exe dir>\assets\mocha_mark.png, then mocha.png.
+    // Empty when neither exists.
     static std::wstring SealPath();
     // A figure path from the ini may be relative; it is resolved against the exe folder first and
     // then left as it is. Returns an empty string when the file does not exist.

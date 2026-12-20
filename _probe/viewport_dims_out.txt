@@ -1,0 +1,5 @@
+pid 33032 base 0x7FF733D70000
+visual 0x1FA02AD00D0 camera 0x1FA2A64D2F0
+VisualEngine+0xB10: (1920.0, 1080.0, 0.0, 0.0)
+Camera+0x2C4     : (1920.0, 1080.0)
+Camera+0x284     : 1920, 1080

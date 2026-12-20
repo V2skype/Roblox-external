@@ -40,6 +40,14 @@ inline uintptr_t FakeDataModelRealDataModel = 0x1F8;
 inline uintptr_t VisualEngineFakeDataModel = 0xAF0;
 inline uintptr_t DataModelWorkspace = 0x168;
 inline uintptr_t DataModelScriptContext = 0x440;
+// DataModel identity fields. Source: Skid-Hub dump for version-0.751.0.7511594 (roblox_offsets.txt,
+// 2026-12-18). Each was read on the live client version-c1f9d027352b4852 (pid 26484,
+// 2026-12-19, _probe/probe_fields.py, keep in _probe/probe_fields_out.txt):
+//   CreatorId 34901800, GameId 9271746647, PlaceId 123974602339071, PlaceVersion 1241
+inline uintptr_t DataModelCreatorId = 0x198;   // int64
+inline uintptr_t DataModelGameId = 0x1A0;      // int64
+inline uintptr_t DataModelPlaceId = 0x1A8;     // int64
+inline uintptr_t DataModelPlaceVersion = 0x1C4;  // int32
 
 inline uintptr_t WorkspaceCurrentCamera = 0x4B0;
 
@@ -93,6 +101,15 @@ inline uintptr_t HumanoidRootPart = 0x460;
 // Measured in-game 2026-12-06: writing Walkspeed alone gets the client kicked; writing
 // WalkspeedCheck in lockstep with it does not. It is now written together with Walkspeed.
 inline uintptr_t HumanoidWalkSpeedCheck = 0x39C;
+// Source: Skid-Hub dump for 0.751.0.7511594 (2026-12-18); all read live on 2026-12-19
+// (version-c1f9d027352b4852): HipHeight 2.0, JumpHeight 7.2, UseJumpPower 1, Jump 0,
+// JumpPower 50, WalkDirection (0,0,0), TargetPoint (0,0,0).
+inline uintptr_t HumanoidHipHeight = 0x188;      // float, studs the root floats above the ground when standing
+inline uintptr_t HumanoidJumpHeight = 0x198;    // float, studs (used when UseJumpPower is false)
+inline uintptr_t HumanoidUseJumpPower = 0x1D9;  // bool byte
+inline uintptr_t HumanoidJump = 0x1D4;          // bool byte: jump request; the client clears it after a jump
+inline uintptr_t HumanoidWalkDirection = 0x14C; // Vector3, signed wish vector (MoveDirection is +0x134)
+inline uintptr_t HumanoidTargetPoint = 0x140;   // Vector3, world point the humanoid walks toward
 // World-space direction the player is asking for, computed by the engine from input + camera.
 // This is the only camera-relative source available on this build: Camera.Position and
 // Camera.Rotation are dumped as 0x0 (unresolved), so the camera CFrame is NOT at camera+0.
@@ -133,6 +150,23 @@ inline uintptr_t ServiceEntryStride = 0x10;
 inline uintptr_t PlayersLocalPlayer = 0x118;
 inline uintptr_t PlayerModelInstance = 0x2D0;
 inline uintptr_t PlayerTeam = 0x310;
+// Source: Skid-Hub dump 0.751.0.7511594; read live 2026-12-19: TeamColor 1 (BrickColor id),
+// CameraFieldOfView 70.0. Team (0x310) read 0 in that game, i.e. no Team assigned - not a wrong
+// offset. TeamColor is the BrickColor identity of the player's team and is never 0.
+inline uintptr_t PlayerTeamColor = 0x3EC;           // int32 BrickColor id
+inline uintptr_t PlayerCameraFieldOfView = 0x39C;   // float, degrees
+// WorldRoot.GravityDirection (Workspace inherits WorldRoot). Live: (0, -1, 0).
+inline uintptr_t WorkspaceGravityDirection = 0x3A0;
+
+// BodyColors (a child of the local character Model): the avatar's six body-part colours.
+// Layout read on version-c1f9d027352b4852 (2026-12-19, tools/probe_bodycolors.py): the instance
+// carries six 16-byte records starting at +0xA8, each { uint32 brickColorId; Color3 rgb (3
+// floats 0..1) }. All six read as BrickColor id 24 "Bright yellow" (0.9608, 0.8039, 0.1882) on
+// that avatar, so record order could not be told apart there; the mapping to body parts below
+// follows the BodyColors property order (Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg) and
+// is therefore ASSUMED until probed on an avatar with differing part colours.
+inline uintptr_t BodyColorsFirstColor = 0xA8;
+inline uintptr_t BodyColorRecordStride = 0x10;
 
 // MouseService: the client's own pointer holder for the mouse. `MousePosition` is a Vector2
 // (float x, float y) in viewport pixels, the value the client turns into Mouse.Hit and into a
@@ -144,6 +178,14 @@ inline uintptr_t MouseServiceMousePosition = 0xBC;
 // read the pointer from InputObject (0xE8) with 0xF8 as the secondary slot. That matches what this
 // client shows: service + 0xBC reads (0, 0) while the cursor is over the viewport. Both offsets are
 // from the Spectral dump for version-70bb79661b974de9.
+//
+// MEASURED 2026-12-15 with rbxdump on version-70bb79661b974de9:
+//   service + 0xBC      reads (0, 0)
+//   service + 0xE8      -> object of class InputObject (verified)
+//   InputObject + 0xBC  reads a viewport-sized float pair (799, 904 and 1904, 132 on two probes;
+//                       the client only refreshes it while its window receives input)
+//   service + 0xF8      reads 0x3F800000, the float 1.0 - NOT a pointer on this build. It is kept
+//                       as the published secondary slot, but only 0xE8 is ever used.
 inline uintptr_t MouseServiceInputObject = 0xE8;
 inline uintptr_t MouseServiceInputObject2 = 0xF8;
 // Camera.Viewport: the shot point, a packed int16 pair {x, y}.
@@ -168,6 +210,10 @@ inline uintptr_t BasePartPrimitive = 0x178;
 // version-70bb79661b974de9 (BasePart.Transparency = 0x118). Used only by the line-of-sight
 // test: a transparent part (glass, force fields) does not count as an occluder.
 inline uintptr_t BasePartTransparency = 0x118;
+// BasePart.LocalTransparencyModifier (float): per-client transparency added on top of Transparency
+// (used by the engine to hide the local avatar in first person). Source: Skid-Hub dump
+// 0.751.0.7511594, not yet checked live.
+inline uintptr_t BasePartLocalTransparency = 0xF0;
 // Physics assembly id: parts of one character share it, accessories and tools do not.
 inline uintptr_t PrimitiveAssembly = 0x48;
 inline uintptr_t PrimitivePosition = 0xD4;

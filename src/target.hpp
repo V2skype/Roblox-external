@@ -9,6 +9,11 @@
 
 class KernelMemory;
 
+// True when `window` (the game window found for the client process) is the foreground window in
+// any of the forms Windows reports it: the exact HWND, a child/owner sharing the same root, or
+// another top-level window of the same process (the client creates more than one).
+bool IsGameForeground(HWND window);
+
 struct TargetStatus {
     std::wstring processName = L"RobloxPlayerBeta.exe";
     bool processFound = false;

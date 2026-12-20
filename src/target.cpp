@@ -85,6 +85,19 @@ HWND FindMainWindow(DWORD pid) {
 
 }  // namespace
 
+bool IsGameForeground(HWND window) {
+    if (window == nullptr) return false;
+    const HWND foreground = GetForegroundWindow();
+    if (foreground == nullptr) return false;
+    if (foreground == window) return true;
+    if (GetAncestor(foreground, GA_ROOT) == GetAncestor(window, GA_ROOT)) return true;
+    DWORD foregroundPid = 0;
+    DWORD windowPid = 0;
+    GetWindowThreadProcessId(foreground, &foregroundPid);
+    GetWindowThreadProcessId(window, &windowPid);
+    return foregroundPid != 0 && foregroundPid == windowPid;
+}
+
 void Target::SetProcessName(std::wstring name) {
     if (name == m_status.processName) return;
     Reset();

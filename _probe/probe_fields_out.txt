@@ -1,0 +1,44 @@
+pid 26484 base 0x7FF7255A0000
+visual 0x13026A700D0 fake 0x130223E18D0 datamodel 0x130223E1AC0 class=DataModel
+--- DataModel dump fields ---
+CreatorId +0x198 : 34901800
+GameId    +0x1A0 : 9271746647
+PlaceId   +0x1A8 : 123974602339071
+PlaceVersion +0x1C4 : 1241
+services: AchievementService, AdService, AnalyticsService, AnimationClipProvider, AppLifecycleObserverService, AppStorageService, AppUpdateService, AssetService, AudioFocusService, AvatarChatService, AvatarCreationService, AvatarEditorService, AvatarSettings, BadgeService, BrowserService, CSGDictionaryService, CaptureService, ChangeHistoryService, Chat, CloudClientService, CloudLocalizationTable, CollectionService, CommerceService, ContentProvider, ContextActionService, ControllerService, CookiesService, CoreGui, CorePackages, CreatorStoreService, Debris, DeferredAssetManagerService, EditableService, EventIngestService, ExperienceAuthService, ExperienceNotificationService, ExperienceService, ExperienceStateCaptureService, FaceAnimatorService, FacialAgeEstimationService, FeatureRestrictionManager, FriendService, GamePassService, GamepadService, GenerationService, GenericChallengeService, GroupService, GuiService, GuidRegistryService, HSRDataContentProvider, HapticService, HarmonyService, HeapProfilerService, HeatmapService, HttpRbxApiService, HttpService, IXPService, InsertService, Instance, JointsService, KeyboardService, KeyframeSequenceProvider, Lighting, LinkingService, LocalizationService, LodDataService, LogService, MarketplaceService, MaterialService, MemStorageService, MeshContentProvider, MessageBusService, MicroProfilerService, ModerationService, MouseService, NetworkClient, NonReplicatedCSGDictionaryService, NotificationService, Packages, PathfindingService, PermissionsService, PhysicsService, PinShortcutService, PlaceSettings, PlatformCloudStorageService, PlatformFriendsService, PlatformLibraries, PlayerEmulatorService, PlayerHydrationService, Players, PointsService, PolicyService, ProximityPromptService, RbxAnalyticsService, RecommendationService, ReplicatedFirst, ReplicatedStorage, RobloxReplicatedStorage, RobloxServerStorage, RtMessagingService, RunService, RuntimeContentService, RuntimeScriptService, SafetyService, ScriptContext, ScriptProfilerService, ScriptRegistrationService, ScriptService, Selection, SessionService, SharedTableRegistry, SlimAnimationReplicationService, SlimContentProvider, SlimReplicationService, SocialService, SolidModelContentProvider, SoundService, SpawnerService, StarterGui, StarterPack, StarterPlayer, Stats, StudioData, StylingService, Teams, TelemetryService, TeleportService, TemporaryCageMeshProvider, TestService, TextBoxService, TextChatService, TextService, ThirdPartyUserService, TimerService, TouchInputService, TraceRouteService, TweenService, UIDragDetectorService, UserInputService, UserService, VRService, VideoCaptureService, VideoScreenCaptureService, VideoService, Visit, VoiceChatService, WebViewService, Workspace, WrapContentProvider
+--- Lighting ---
+ClockTime +0xB0 : -0.008970260620117188
+Brightness +0x104 : 2.0
+Ambient +0xB8 : (0.5411764979362488, 0.5411764979362488, 0.5411764979362488)
+--- Workspace ---
+GravityDirection +0x3A0 : (0.0, -1.0, 0.0)
+camera 0x13035DC0EF0 class=Camera
+Camera.FieldOfView +0x128 : 1.2217305898666382 (radians)
+Camera.ViewportPoint +0x284 : 8007210400000000
+Camera.CFrame@0xC0 : (0.9999985098838806, 0.0006394979427568614, -0.0016256924718618393) (0.0, 0.9305892586708069, 0.36606544256210327) (0.0017469497397542, -0.3660649061203003, 0.9305877685546875) (25.300874710083008, 9.075818061828613, 108.72925567626953)
+camera children: []
+--- Player local 0x1303A56C0D0 class=Player ---
+Team +0x310 : 0
+TeamColor +0x3EC : 1
+CameraFov +0x39C : 70.0
+Model 0x13026909770
+model children: {'Part': 1, 'MeshPart': 15, 'Humanoid': 1, 'Shirt': 1, 'Script': 1, 'LocalScript': 1, 'BodyColors': 1, 'Pants': 1, 'Accessory': 3}
+--- Humanoid 0x13057CC7ED0 ---
+  HipHeight +0x188 : 2.0
+  JumpHeight +0x198 : 7.199999809265137
+  JumpPower +0x19C : 50.0
+  WalkSpeed +0x1C8 : 16.0
+  UseJumpPower +0x1D9 : 1
+  Jump +0x1D4 : 0
+  PlatformStand +0x1D5 : 0
+  EvaluateStateMachine +0x1D1 : 1
+  WalkDirection +0x14C : (0.0, 0.0, 0.0)
+  TargetPoint +0x140 : (0.0, 0.0, 0.0)
+  raw +0x1D0..0x1E0 : 01010000000001000001003fb9c9d6ff
+--- BodyColors 0x130584853B0 ---
+  rec0 0xA8 brick=24 rgb=(0.9608,0.8039,0.1882)
+  rec1 0xB8 brick=24 rgb=(0.9608,0.8039,0.1882)
+  rec2 0xC8 brick=24 rgb=(0.9608,0.8039,0.1882)
+  rec3 0xD8 brick=24 rgb=(0.9608,0.8039,0.1882)
+  rec4 0xE8 brick=24 rgb=(0.9608,0.8039,0.1882)
+  rec5 0xF8 brick=24 rgb=(0.9608,0.8039,0.1882)

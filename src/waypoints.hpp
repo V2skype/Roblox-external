@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config.hpp"
 #include "game.hpp"
 
 #include <cstddef>
@@ -30,7 +31,9 @@ public:
     void Clear();
 
     void Draw(ImDrawList* draw, const Game& game, float width, float height);
-    void DrawList(const Game& game, bool& changed);
+    void DrawList(const Game& game, Config& config, bool& changed);
+    // Advances a Tween-goto interpolation; call once per frame while writes are allowed.
+    void Tick(const Game& game, const Config& config, double now, bool writesAllowed);
 
     struct Point {
         std::string name;
@@ -41,7 +44,17 @@ public:
 private:
     void Refresh();
 
+    void RequestGoto(const Game& game, const Config& config, const Vec3& target, double now);
+
     IllWaypoints* m_store = nullptr;
     std::vector<Point> m_points;
     char m_newName[48] = "";
+    char m_search[48] = "";
+    int m_selected = -1;
+    bool m_tweenActive = false;
+    Vec3 m_tweenFrom{};
+    Vec3 m_tweenTo{};
+    double m_tweenStart = 0.0;
+    double m_tweenDuration = 0.0;
+    float m_tweenSpeed = 200.0f;
 };

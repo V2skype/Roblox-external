@@ -25,14 +25,14 @@ struct SpawnResult {
     std::wstring message;
 };
 
-// Full path of the overlay (roblox_external.exe) in this executable's directory. Empty when the
+// Full path of the overlay (mocha.exe) in this executable's directory. Empty when the
 // file is not there, which the caller must show instead of silently launching nothing.
 std::wstring OverlayPath();
 
 // Same-directory file, for the missing-file message.
 std::wstring Directory();
 
-// pid of a running roblox_external.exe, 0 when none. Compared by file name only, so a copy in
+// pid of a running mocha.exe, 0 when none. Compared by file name only, so a copy in
 // another folder does not block this one.
 DWORD RunningOverlayPid();
 
@@ -44,7 +44,7 @@ SpawnResult SpawnOverlay(Mode mode);
 // Kernel driver probe.
 //
 // The overlay's default memory traffic is handle based (OpenProcess + ReadProcessMemory). Kernel
-// mode replaces that with IOCTLs to \\.\Illuminati, whose contract lives in kernel_proto.hpp.
+// mode replaces that with IOCTLs to \\.\Mocha, whose contract lives in kernel_proto.hpp.
 // The .sys is not part of this repository: on a machine without it Probe() reports present = false
 // and the loader disables the kernel option instead of launching a mode that cannot work.
 // ---------------------------------------------------------------------------------------------

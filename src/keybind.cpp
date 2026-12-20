@@ -2,11 +2,12 @@
 
 #include <windows.h>
 
-#include "illuminati_core.h"
+#include "mocha_core.h"
 #include "imgui.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace {
 
@@ -100,6 +101,36 @@ bool ScanEdge(int vk) {
     const bool edge = down && !g_scanPrev[vk];
     g_scanPrev[vk] = down;
     return edge;
+}
+
+// Chip text in the reference recording's style: short, lowercase ("xbutton1", "rmb", "pgdn",
+// "f10"). Never used for hotkey logic, only for what the chip prints.
+const char* ChipName(int vk) {
+    switch (vk) {
+        case VK_LBUTTON: return "lmb";
+        case VK_RBUTTON: return "rmb";
+        case VK_MBUTTON: return "mmb";
+        case VK_XBUTTON1: return "xbutton1";
+        case VK_XBUTTON2: return "xbutton2";
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return "control";
+        case VK_MENU: case VK_LMENU: case VK_RMENU: return "alt";
+        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return "shift";
+        case VK_PRIOR: return "pgup";
+        case VK_NEXT: return "pgdn";
+        case VK_INSERT: return "insert";
+        case VK_DELETE: return "del";
+        case VK_OEM_3: return "tilde";
+        default: break;
+    }
+    static char buffer[32] = {};
+    const char* base = keys::Name(vk);
+    std::size_t length = 0;
+    for (; base[length] != '\0' && length + 1 < sizeof(buffer); ++length) {
+        const char c = base[length];
+        buffer[length] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    buffer[length] = '\0';
+    return buffer;
 }
 
 }  // namespace
@@ -228,7 +259,7 @@ bool keys::Capture(const char* label, int& vk, float width) {
     draw->AddRectFilled(chipPos, chipMax, fill, kChipRounding);
     draw->AddRect(chipPos, chipMax, border, kChipRounding, 0, 1.0f);
 
-    const char* text = capturing ? "press a key" : keys::Name(vk);
+    const char* text = capturing ? "press a key" : ChipName(vk);
     const ImVec2 textSize = ImGui::CalcTextSize(text);
     float textX = chipPos.x + (chipWidth - textSize.x) * 0.5f;
     if (textX < chipPos.x + kChipTextPadding) textX = chipPos.x + kChipTextPadding;

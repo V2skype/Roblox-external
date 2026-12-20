@@ -1,6 +1,6 @@
 #pragma once
 
-// Overlay-side client for the optional ILLUMINATI kernel driver (protocol in kernel_proto.hpp).
+// Overlay-side client for the optional MOCHA kernel driver (protocol in kernel_proto.hpp).
 //
 // When it is open, Game routes every read and write through it instead of
 // ReadProcessMemory/WriteProcessMemory. Nothing else changes: the same address checks, the same
@@ -17,7 +17,7 @@ class KernelMemory {
 public:
     ~KernelMemory();
 
-    // Opens \\.\Illuminati and validates it with one ping. `message` always explains the result.
+    // Opens \\.\Mocha and validates it with one ping. `message` always explains the result.
     bool Open();
     void Close();
     bool IsOpen() const { return m_device != INVALID_HANDLE_VALUE; }

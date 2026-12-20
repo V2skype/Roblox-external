@@ -4,7 +4,7 @@
 // kVersion, and the panel prints kBuildStamp so a local build can be told apart from a release.
 //
 // Releasing: bump kVersion, tag the commit `v<kVersion>`, and attach the built
-// roblox_external.exe to the GitHub release. The updater looks for that exact asset name.
+// mocha.exe to the GitHub release. The updater picks the first .exe asset on the release.
 //
 // RBX_BUILD_STAMP is set by CMake at configure time; "dev" means the file was compiled outside
 // CMake (an IDE project, a one-off command line), which the panel shows as such.
@@ -26,6 +26,6 @@ inline constexpr const char* kLatestReleaseApi =
 
 // The exe name the updater looks for among a release's assets. It has to match the file you
 // upload, not the project name.
-inline constexpr const char* kAssetName = "roblox_external.exe";
+inline constexpr const char* kAssetName = "mocha.exe";
 
 }  // namespace BuildInfo

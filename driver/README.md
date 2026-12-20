@@ -1,7 +1,7 @@
-# ILLUMINATI kernel driver
+# MOCHA kernel driver
 
 Optional memory driver for the external. Without it the overlay runs on `OpenProcess` +
-`ReadProcessMemory`; with it every read and write goes through IOCTLs to `\\.\Illuminati`, and the
+`ReadProcessMemory`; with it every read and write goes through IOCTLs to `\\.\Mocha`, and the
 main module address comes from the kernel, so a client that refuses a process handle can still be
 read.
 
@@ -14,7 +14,7 @@ binary of it is shipped.
 |---|---|
 | `proto.h` | Kernel copy of the wire protocol. Struct layouts and CTL codes are asserted at compile time against the same numbers `src/kernel_proto.hpp` produces. |
 | `driver.c` | The driver: device + symbolic link, four IOCTLs, validation, unload. |
-| `IlluminatiDriver.vcxproj` | WDK project, `DriverType=WDM`, x64 Debug/Release. |
+| `MochaDriver.vcxproj` | WDK project, `DriverType=WDM`, x64 Debug/Release. |
 | `install.cmd` / `uninstall.cmd` | Legacy service create/start and stop/delete. |
 
 ## Protocol
@@ -40,10 +40,10 @@ and nothing here will compile.
 From a VS Developer Command Prompt:
 
 ```
-msbuild driver\IlluminatiDriver.vcxproj /p:Configuration=Release /p:Platform=x64
+msbuild driver\MochaDriver.vcxproj /p:Configuration=Release /p:Platform=x64
 ```
 
-Output: `driver\x64\Release\Illuminati.sys` (plus `.pdb`).
+Output: `driver\x64\Release\Mocha.sys` (plus `.pdb`).
 
 Two known non-blocking warnings you may see: `ExAllocatePoolWithTag` deprecation (silenced in
 `driver.c` on purpose, the replacement `ExAllocatePool2` needs WDK 10.0.19041+) and
@@ -67,10 +67,10 @@ A WDM driver with no INF is a legacy service:
    `New-SelfSignedCertificate` + `signtool`):
 
    ```
-   signtool sign /fd sha256 /a /f testcert.pfx /p <password> driver\x64\Release\Illuminati.sys
+   signtool sign /fd sha256 /a /f testcert.pfx /p <password> driver\x64\Release\Mocha.sys
    ```
 
-3. Copy `Illuminati.sys` next to `install.cmd` and run `install.cmd` from an elevated prompt.
+3. Copy `Mocha.sys` next to `install.cmd` and run `install.cmd` from an elevated prompt.
 
 4. Start the loader. The kernel mode card should read `kernel driver v1 ready`; if it says "not
    loaded", the service is not running; if it says "access denied", the loader is not elevated
@@ -79,7 +79,7 @@ A WDM driver with no INF is a legacy service:
 Verify by hand at any time:
 
 ```
-sc query Illuminati
+sc query Mocha
 ```
 
 ## What the overlay does with it

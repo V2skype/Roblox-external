@@ -1,4 +1,5 @@
 build/
+build-verify/
 core/target/
 target/
 
@@ -21,3 +22,24 @@ write_journal*.txt
 # Python bytecode from the diagnostic tools
 __pycache__/
 *.pyc
+
+# local scratch / live dumps (large, machine specific)
+_tmpimg/
+dadad_live/
+_probe/*_backup
+_rea/
+
+# live image dumps (large, machine specific)
+matcha_live/
+matcha_luau/
+matrix_live/
+matrix_live2/
+matcha_heap/
+matcha_auth/
+
+# one-off session scratch files
+capture_console.txt
+capture2_console.txt
+matcha_watch_summary.txt
+matcha_victim.logcd
+matches_dispatch.asm

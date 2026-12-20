@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <string>
 
-#include "illuminati_core.h"
+#include "mocha_core.h"
 
 // Token indices, mirroring core/src/theme.rs. Everything that paints the menu resolves its colour
 // through CoreTheme::Rgb()/Color() instead of a literal, so a preset file or a colour picker really

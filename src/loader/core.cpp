@@ -38,7 +38,7 @@ std::wstring Join(const std::wstring& dir, const wchar_t* name) {
 std::wstring Directory() { return ParentOf(ExePath()); }
 
 std::wstring OverlayPath() {
-    const std::wstring path = Join(Directory(), L"roblox_external.exe");
+    const std::wstring path = Join(Directory(), L"mocha.exe");
     if (path.empty()) return {};
     const DWORD attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) return {};
@@ -55,7 +55,7 @@ DWORD RunningOverlayPid() {
     entry.dwSize = sizeof(entry);
     if (Process32FirstW(snapshot, &entry)) {
         do {
-            if (_wcsicmp(entry.szExeFile, L"roblox_external.exe") == 0) {
+            if (_wcsicmp(entry.szExeFile, L"mocha.exe") == 0) {
                 pid = entry.th32ProcessID;
                 break;
             }
@@ -70,7 +70,7 @@ SpawnResult SpawnOverlay(Mode mode) {
     const std::wstring exe = OverlayPath();
     if (exe.empty()) {
         result.error = ERROR_FILE_NOT_FOUND;
-        result.message = L"roblox_external.exe is missing next to this launcher";
+        result.message = L"mocha.exe is missing next to this launcher";
         return result;
     }
 
@@ -146,7 +146,7 @@ ProbeResult Probe() {
 
     if (returned < sizeof(reply) || reply.magic != kReplyMagic) {
         result.error = ERROR_INVALID_DATA;
-        result.message = L"device \\.\\Illuminati is not this driver (bad reply magic)";
+        result.message = L"device \\.\\Mocha is not this driver (bad reply magic)";
         CloseHandle(device);
         return result;
     }

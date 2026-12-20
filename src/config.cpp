@@ -1,6 +1,6 @@
 #include "config.hpp"
 
-#include "illuminati_core.h"
+#include "mocha_core.h"
 
 #include <algorithm>
 #include <cctype>
@@ -53,7 +53,16 @@ std::filesystem::path Config::DefaultPath() {
     wchar_t buffer[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
     std::filesystem::path exe(buffer, buffer + length);
-    return exe.parent_path() / L"roblox_external.ini";
+    const std::filesystem::path directory = exe.parent_path();
+    // mocha.ini is the current config. A tree that already has the pre-rename roblox_external.ini
+    // keeps using it until mocha.ini exists, so existing settings are not lost on upgrade.
+    const std::filesystem::path current = directory / L"mocha.ini";
+    const std::filesystem::path legacy = directory / L"roblox_external.ini";
+    std::error_code error;
+    if (!std::filesystem::exists(current, error) && std::filesystem::exists(legacy, error)) {
+        return legacy;
+    }
+    return current;
 }
 
 void Config::Load(const std::filesystem::path& path) {
@@ -150,28 +159,108 @@ void Config::Load(const std::filesystem::path& path) {
             } catch (...) {}
         } else if (key == "silent_require_key") {
             silentRequireKey = ParseBool(value);
+            // Old ini files only carried the boolean; hold when it was on, always when it was off.
+            silentKeyMode = silentRequireKey ? 1 : 2;
+        } else if (key == "silent_key_mode") {
+            try { silentKeyMode = std::clamp(std::stoi(value, nullptr, 0), 0, 3); } catch (...) {}
+        } else if (key == "silent_skip_projectiles") {
+            silentSkipProjectiles = ParseBool(value);
+        } else if (key == "silent_basis_part") {
+            // Retired: the Rotation method's target is resolved from the live camera's "Part"
+            // child (Game::CameraBasisPrimitive), not from a stored selector. Ignored so an old
+            // ini still loads.
+        } else if (key == "silent_basis_c14") {
+            // Retired: the value the image zeroes turned out not to be a scale of a rotation basis.
+            // Ignored so an old ini still loads.
+        } else if (key == "silent_basis_restore") {
+            silentBasisRestore = ParseBool(value);
+        } else if (key == "direct_syscalls") {
+            directSyscalls = ParseBool(value);
         } else if (key == "aim_key") {
             try { const int vk = std::stoi(value, nullptr, 0); if (vk > 0 && vk < 256) aimKey = vk; } catch (...) {}
         } else if (key == "aim_fov") {
             try { aimFov = std::clamp(std::stof(value), 10.0f, 1200.0f); } catch (...) {}
         } else if (key == "aim_smooth") {
-            try { aimSmooth = std::clamp(std::stof(value), 1.0f, 20.0f); } catch (...) {}
+            try {
+                aimSmooth = std::clamp(std::stof(value), 1.0f, 20.0f);
+                aimSmoothY = aimSmooth;
+            } catch (...) {}
+        } else if (key == "aim_smooth_y") {
+            try { aimSmoothY = std::clamp(std::stof(value), 1.0f, 20.0f); } catch (...) {}
         } else if (key == "aim_max_distance") {
             try { aimMaxDistance = std::clamp(std::stof(value), 10.0f, 10000.0f); } catch (...) {}
         } else if (key == "aim_fov_circle") {
             aimFovCircle = ParseBool(value);
         } else if (key == "aim_target_part") {
-            try { aimTargetPart = std::clamp(std::stoi(value, nullptr, 0), 0, 8); } catch (...) {}
+            try { aimTargetPart = std::clamp(std::stoi(value, nullptr, 0), 0, 9); } catch (...) {}
         } else if (key == "aim_ease_style") {
             try { aimEaseStyle = std::clamp(std::stoi(value, nullptr, 0), 0, 10); } catch (...) {}
         } else if (key == "aim_prediction") {
-            try { aimPrediction = std::clamp(std::stof(value), 0.0f, 200.0f); } catch (...) {}
+            try {
+                aimPrediction = std::clamp(std::stof(value), 0.0f, 200.0f);
+                aimPredictX = aimPrediction;
+                aimPredictY = aimPrediction;
+            } catch (...) {}
+        } else if (key == "aim_predict_on") {
+            aimPredictOn = ParseBool(value);
+        } else if (key == "aim_predict_x") {
+            try { aimPredictX = std::clamp(std::stof(value), 0.0f, 200.0f); } catch (...) {}
+        } else if (key == "aim_predict_y") {
+            try { aimPredictY = std::clamp(std::stof(value), 0.0f, 200.0f); } catch (...) {}
+        } else if (key == "silent_predict_on") {
+            silentPredictOn = ParseBool(value);
+        } else if (key == "aim_predict_horizon") {
+            try { aimPredictHorizon = std::clamp(std::stof(value), 0.02f, 2.0f); } catch (...) {}
+        } else if (key == "aim_predict_accel") {
+            aimPredictAccel = ParseBool(value);
+        } else if (key == "silent_predict_x") {
+            try { silentPredictX = std::clamp(std::stof(value), 0.0f, 200.0f); } catch (...) {}
+        } else if (key == "silent_predict_y") {
+            try { silentPredictY = std::clamp(std::stof(value), 0.0f, 200.0f); } catch (...) {}
+        } else if (key == "silent_part_head") {
+            try { silentPartChance[0] = std::clamp(std::stof(value), 0.0f, 100.0f); } catch (...) {}
+        } else if (key == "silent_part_body") {
+            try { silentPartChance[1] = std::clamp(std::stof(value), 0.0f, 100.0f); } catch (...) {}
+        } else if (key == "silent_part_legs") {
+            try { silentPartChance[2] = std::clamp(std::stof(value), 0.0f, 100.0f); } catch (...) {}
+        } else if (key == "silent_part_arms") {
+            try { silentPartChance[3] = std::clamp(std::stof(value), 0.0f, 100.0f); } catch (...) {}
+        } else if (key == "silent_hit_chance_on") {
+            silentHitChanceOn = ParseBool(value);
+        } else if (key == "silent_hit_chance") {
+            try { silentHitChance = std::clamp(std::stof(value), 0.0f, 100.0f); } catch (...) {}
+        } else if (key == "silent_spread_min") {
+            try { silentSpreadMin = std::clamp(std::stof(value), 0.0f, 10.0f); } catch (...) {}
+        } else if (key == "silent_spread_max") {
+            try { silentSpreadMax = std::clamp(std::stof(value), 0.0f, 20.0f); } catch (...) {}
+        } else if (key == "silent_tracers") {
+            silentTracers = ParseBool(value);
+        } else if (key == "silent_tracer_color") {
+            try { silentTracerColor = std::clamp(std::stoi(value, nullptr, 0), 0, 0xFFFFFF); } catch (...) {}
+        } else if (key == "silent_tracer_thickness") {
+            try { silentTracerThickness = std::clamp(std::stof(value), 1.0f, 6.0f); } catch (...) {}
+        } else if (key == "silent_fov") {
+            try { silentFov = std::clamp(std::stof(value), 20.0f, 1000.0f); } catch (...) {}
+        } else if (key == "silent_fov_on") {
+            silentFovOn = ParseBool(value);
+        } else if (key == "silent_fov_glow") {
+            silentFovGlow = ParseBool(value);
+        } else if (key == "silent_fov_color") {
+            try { silentFovColor = std::clamp(std::stoi(value, nullptr, 0), 0, 0xFFFFFF); } catch (...) {}
+        } else if (key == "aim_fov_filled") {
+            aimFovFilled = ParseBool(value);
+        } else if (key == "aim_fov_glow") {
+            aimFovGlow = ParseBool(value);
+        } else if (key == "aim_fov_color") {
+            try { aimFovColor = std::clamp(std::stoi(value, nullptr, 0), 0, 0xFFFFFF); } catch (...) {}
         } else if (key == "aim_sticky") {
             aimSticky = ParseBool(value);
         } else if (key == "aim_team_check") {
             aimTeamCheck = ParseBool(value);
         } else if (key == "aim_health_check") {
             aimHealthCheck = ParseBool(value);
+        } else if (key == "aim_vis_check") {
+            aimVisCheck = ParseBool(value);
         } else if (key == "aim_min_health") {
             try { aimMinHealth = std::clamp(std::stof(value), 0.0f, 10000.0f); } catch (...) {}
         } else if (key == "aim_humanize") {
@@ -246,7 +335,7 @@ void Config::Load(const std::filesystem::path& path) {
         } else if (key == "world_exposure_enabled") {
             worldExposureEnabled = ParseBool(value);
         } else if (key == "world_exposure") {
-            try { worldExposure = std::clamp(std::stof(value), 0.0f, 5.0f); } catch (...) {}
+            try { worldExposure = std::clamp(std::stof(value), -5.0f, 5.0f); } catch (...) {}
         } else if (key == "world_fov_enabled") {
             worldFovEnabled = ParseBool(value);
         } else if (key == "world_fov") {
@@ -338,6 +427,10 @@ void Config::Load(const std::filesystem::path& path) {
             try { triggerFovPx = std::clamp(std::stof(value), 1.0f, 200.0f); } catch (...) {}
         } else if (key == "trigger_delay_ms") {
             try { triggerDelayMs = std::clamp(std::stoi(value, nullptr, 0), 0, 1000); } catch (...) {}
+        } else if (key == "trigger_hitbox_mul") {
+            try { triggerHitboxMul = std::clamp(std::stof(value), 0.25f, 8.0f); } catch (...) {}
+        } else if (key == "trigger_release_ms") {
+            try { triggerReleaseMs = std::clamp(std::stoi(value, nullptr, 0), 0, 2000); } catch (...) {}
         } else if (key == "trigger_cooldown_ms") {
             try { triggerCooldownMs = std::clamp(std::stoi(value, nullptr, 0), 0, 2000); } catch (...) {}
         } else if (key == "trigger_knock_check") {
@@ -378,9 +471,27 @@ void Config::Load(const std::filesystem::path& path) {
         } else if (key == "crosshair_gap") {
             try { crosshairGap = std::clamp(std::stof(value), 0.0f, 40.0f); } catch (...) {}
         } else if (key == "crosshair_size") {
-            try { crosshairSize = std::clamp(std::stof(value), 1.0f, 60.0f); } catch (...) {}
+            try { crosshairSize = std::clamp(std::stof(value), 1.0f, 100.0f); } catch (...) {}
         } else if (key == "crosshair_color") {
             try { crosshairColor = std::clamp(std::stoi(value, nullptr, 0), 0, 0xFFFFFF); } catch (...) {}
+        } else if (key == "crosshair_style") {
+            try { crosshairStyle = std::clamp(std::stoi(value, nullptr, 0), 0, 3); } catch (...) {}
+        } else if (key == "crosshair_segments") {
+            try { crosshairSegments = std::clamp(std::stoi(value, nullptr, 0), 3, 24); } catch (...) {}
+        } else if (key == "crosshair_rotation") {
+            try { crosshairRotationSpeed = std::clamp(std::stof(value), -720.0f, 720.0f); } catch (...) {}
+        } else if (key == "crosshair_dot") {
+            crosshairDot = ParseBool(value);
+        } else if (key == "crosshair_dot_color") {
+            try { crosshairDotColor = std::clamp(std::stoi(value, nullptr, 0), 0, 0xFFFFFF); } catch (...) {}
+        } else if (key == "crosshair_dot_radius") {
+            try { crosshairDotRadius = std::clamp(std::stof(value), 0.5f, 12.0f); } catch (...) {}
+        } else if (key == "crosshair_outline_color") {
+            try { crosshairOutlineColor = std::clamp(std::stoi(value, nullptr, 0), 0, 0xFFFFFF); } catch (...) {}
+        } else if (key == "crosshair_outline_thickness") {
+            try { crosshairOutlineThickness = std::clamp(std::stof(value), 0.0f, 8.0f); } catch (...) {}
+        } else if (key == "crosshair_follow") {
+            crosshairFollowTarget = ParseBool(value);
         } else if (key == "autoclicker_enabled") {
             autoclickerEnabled = ParseBool(value);
         } else if (key == "autoclicker_key") {
@@ -429,6 +540,139 @@ void Config::Load(const std::filesystem::path& path) {
         } else if (key == "figure_path") {
             figurePath = Widen(value);
         }
+
+        // Matcha UI parity fields (reference video 2026-12-19). Independent ifs with a table-style
+        // lambda keep this out of the long else-if chain (MSVC C1061 limit).
+        const auto loadBool = [&](const char* name, bool& field) {
+            if (key == name) field = ParseBool(value);
+        };
+        const auto loadInt = [&](const char* name, int& field, int lo, int hi) {
+            if (key != name) return;
+            try { field = std::clamp(std::stoi(value, nullptr, 0), lo, hi); } catch (...) {}
+        };
+        const auto loadFloat = [&](const char* name, float& field, float lo, float hi) {
+            if (key != name) return;
+            try { field = std::clamp(std::stof(value), lo, hi); } catch (...) {}
+        };
+        const auto loadColor = [&](const char* name, int& field) {
+            if (key != name) return;
+            try { field = std::stoi(value, nullptr, 0) & 0xFFFFFF; } catch (...) {}
+        };
+        loadFloat("aim_sensitivity", aimSensitivity, 0.01f, 5.0f);
+        loadBool("aim_resolver", aimResolver);
+        loadBool("aim_predict_resolver", aimPredictResolver);
+        loadBool("aim_smooth_on", aimSmoothOn);
+        loadBool("aim_smooth_resolver", aimSmoothResolver);
+        loadBool("aim_fov_resolver", aimFovResolver);
+        loadInt("aim_fov_style", aimFovStyle, 0, 8);
+        loadColor("aim_fov_color2", aimFovColor2);
+        loadInt("silent_fov_style", silentFovStyle, 0, 8);
+        loadBool("rage_method", rageMethod);
+        loadInt("rage_type", rageType, 0, 1);
+        loadBool("silent_team_check", silentTeamCheck);
+        loadBool("silent_vis_check", silentVisCheck);
+        loadBool("silent_health_check", silentHealthCheck);
+        loadBool("silent_sticky", silentSticky);
+        loadFloat("silent_distance", silentDistance, 10.0f, 10000.0f);
+        loadBool("silent_fov_filled", silentFovFilled);
+        loadBool("trigger_vis_check", triggerVisCheck);
+        loadInt("esp_name_type", espNameType, 0, 8);
+        loadBool("esp_flag_box", espFlagBox);
+        loadBool("esp_flag_name", espFlagName);
+        loadColor("esp_color_health_text", espColorHealthText);
+        loadInt("esp_chams_mode", espChamsMode, 0, 8);
+        loadInt("esp_chams_effect", espChamsEffect, 0, 8);
+        loadInt("esp_chams_color_name", espChamsColorName, 0, 16);
+        loadFloat("esp_box_thickness", espBoxThickness, 0.5f, 4.0f);
+        loadFloat("esp_corner_length", espCornerLength, 0.05f, 0.5f);
+        loadFloat("esp_skeleton_thickness", espSkeletonThickness, 0.5f, 4.0f);
+        loadInt("esp_skeleton_style", espSkeletonStyle, 0, 2);
+        loadBool("esp_skeleton_head", espSkeletonHead);
+        loadFloat("esp_tracer_thickness", espTracerThickness, 0.5f, 4.0f);
+        loadFloat("esp_head_dot_size", espHeadDotSize, 1.0f, 8.0f);
+        loadInt("esp_distance_unit", espDistanceUnit, 0, 1);
+        loadInt("esp_tracer_origin", espTracerOrigin, 0, 3);
+        loadBool("esp_equipped_item", espEquippedItem);
+        loadBool("esp_profile_picture", espProfilePicture);
+        loadColor("esp_color_distance", espColorDistance);
+        loadColor("esp_color_equipped_item", espColorEquippedItem);
+        loadColor("esp_color_head_dot", espColorHeadDot);
+        loadColor("esp_color_head_dot_glow", espColorHeadDotGlow);
+        loadColor("esp_color_profile_picture", espColorProfilePicture);
+        loadFloat("esp_oof_radius", espOofRadius, 10.0f, 2000.0f);
+        loadFloat("esp_oof_size", espOofSize, 1.0f, 60.0f);
+        loadInt("radar_type", radarType, 0, 8);
+        loadFloat("crosshair_thickness", crosshairThickness, 0.1f, 6.0f);
+        loadBool("crosshair_outline_on", crosshairOutlineOn);
+        loadBool("world_glow", worldGlowEnabled);
+        loadFloat("world_fog_distance", worldFogDistance, 0.0f, 10000.0f);
+        loadBool("freecam_enabled", freecamEnabled);
+        loadInt("freecam_key", freecamKey, 1, 255);
+        loadBool("freecam_teleport_click", freecamTeleportClick);
+        loadInt("freecam_teleport_key", freecamTeleportKey, 1, 255);
+        loadBool("freecam_lock_character", freecamLockCharacter);
+        loadFloat("freecam_speed", freecamSpeed, 0.1f, 20.0f);
+        loadBool("waypoint_tween", waypointTween);
+        loadFloat("waypoint_tween_speed", waypointTweenSpeed, 1.0f, 5000.0f);
+        loadBool("waypoint_visualize", waypointVisualize);
+        loadInt("hitbox_key", hitboxKey, 1, 255);
+        loadBool("hitbox_visualize", hitboxVisualize);
+        loadBool("hitbox_team_check", hitboxTeamCheck);
+        loadBool("hitbox_health_check", hitboxHealthCheck);
+        loadFloat("hitbox_size", hitboxSize, 0.0f, 400.0f);
+        loadInt("hitbox_type", hitboxType, 0, 1);
+        loadInt("hover_key", hoverKey, 1, 255);
+        loadColor("hover_circle_color", hoverCircleColor);
+        loadBool("desync_enabled", desyncEnabled);
+        loadInt("desync_key", desyncKey, 1, 255);
+        loadBool("desync_no_walk_anim", desyncNoWalkAnim);
+        loadBool("desync_show_server", desyncShowServer);
+        loadBool("desync_reset_on_off", desyncResetOnOff);
+        loadBool("desync_use_tick", desyncUseTick);
+        loadInt("desync_interval", desyncInterval, 1, 100);
+        loadInt("noclip_key", noclipKey, 1, 255);
+        loadBool("inf_jump", infJump);
+        loadInt("click_tp_key", clickTpKey, 1, 255);
+        loadBool("jump_float", jumpFloat);
+        loadFloat("jump_height", jumpHeight, 0.0f, 200.0f);
+        loadColor("jump_color", jumpColor);
+        loadBool("explode_enabled", explodeEnabled);
+        loadInt("explode_key", explodeKey, 1, 255);
+        loadInt("explode_method", explodeMethod, 0, 8);
+        loadFloat("explode_multiply", explodeMultiply, 0.01f, 100.0f);
+        loadBool("opt_streamproof", optStreamproof);
+        loadBool("opt_vsync", optVSync);
+        loadBool("opt_auto_rescan", optAutoRescan);
+        loadBool("opt_ingame_input", optIngameInput);
+        loadBool("opt_set_roblox_fps", optSetRobloxFps);
+        loadInt("opt_roblox_fps", optRobloxFps, 1, 1000);
+        loadBool("opt_raycast", optRaycast);
+        loadInt("opt_raycast_ms", optRaycastMs, 100, 10000);
+        loadBool("opt_unsafe_luau", optUnsafeLuau);
+        loadBool("opt_hybrid", optHybrid);
+        loadInt("opt_usage", optUsage, 0, 2);
+        loadInt("ui_style", uiStyle, 0, 3);
+        loadBool("ui_dark_background", uiDarkBackground);
+        loadBool("ui_snow", uiSnow);
+        loadBool("ui_blur", uiBlur);
+        loadBool("ui_glass", uiGlass);
+        loadInt("eject_key", ejectKey, 1, 255);
+        loadInt("watermark_style", watermarkStyle, 0, 1);
+        loadBool("ui_view_explorer", uiViewExplorer);
+        loadInt("explorer_update_ms", explorerUpdateMs, 50, 10000);
+        loadBool("hud_keybind_list", hudKeybindList);
+        loadBool("hud_notification_sound", hudNotificationSound);
+        loadBool("hud_music_overlay", hudMusicOverlay);
+        loadBool("hud_keystroke", hudKeystroke);
+        loadBool("hud_lag_notifier", hudLagNotifier);
+        loadBool("hud_array_list", hudArrayList);
+        loadBool("npc_use_enabled", npcUseEnabled);
+        loadBool("npc_auto", npcAuto);
+        loadBool("teams_custom", teamsCustom);
+        loadBool("teams_auto_allied", teamsAutoAllied);
+        loadBool("config_tooltip", configTooltip);
+        if (key == "user_display_name") userDisplayName = Widen(value);
+        if (key == "presence_url") presenceUrl = value;
     }
 
     ill_ini_free(document);
@@ -487,6 +731,11 @@ void Config::Save(const std::filesystem::path& path) const {
     Put("aim_hit_chance", aimHitChance);
     Put("silent_method", silentMethod);
     Put("silent_require_key", (silentRequireKey ? 1 : 0));
+    // Written after the boolean so a load lets the mode win over the legacy translation.
+    Put("silent_key_mode", silentKeyMode);
+    Put("silent_skip_projectiles", (silentSkipProjectiles ? 1 : 0));
+    Put("silent_basis_restore", (silentBasisRestore ? 1 : 0));
+    Put("direct_syscalls", (directSyscalls ? 1 : 0));
     Put("aim_key", aimKey);
     Put("aim_fov", aimFov);
     Put("aim_smooth", aimSmooth);
@@ -495,9 +744,37 @@ void Config::Save(const std::filesystem::path& path) const {
     Put("aim_target_part", aimTargetPart);
     Put("aim_ease_style", aimEaseStyle);
     Put("aim_prediction", aimPrediction);
+    Put("aim_predict_on", (aimPredictOn ? 1 : 0));
+    Put("aim_predict_x", aimPredictX);
+    Put("aim_predict_y", aimPredictY);
+    Put("aim_smooth_y", aimSmoothY);
+    Put("silent_predict_on", (silentPredictOn ? 1 : 0));
+    Put("aim_predict_horizon", aimPredictHorizon);
+    Put("aim_predict_accel", (aimPredictAccel ? 1 : 0));
+    Put("silent_predict_x", silentPredictX);
+    Put("silent_predict_y", silentPredictY);
+    Put("silent_part_head", silentPartChance[0]);
+    Put("silent_part_body", silentPartChance[1]);
+    Put("silent_part_legs", silentPartChance[2]);
+    Put("silent_part_arms", silentPartChance[3]);
+    Put("silent_hit_chance_on", (silentHitChanceOn ? 1 : 0));
+    Put("silent_hit_chance", silentHitChance);
+    Put("silent_spread_min", silentSpreadMin);
+    Put("silent_spread_max", silentSpreadMax);
+    Put("silent_tracers", (silentTracers ? 1 : 0));
+    Put("silent_tracer_color", silentTracerColor);
+    Put("silent_tracer_thickness", silentTracerThickness);
+    Put("silent_fov", silentFov);
+    Put("silent_fov_on", (silentFovOn ? 1 : 0));
+    Put("silent_fov_glow", (silentFovGlow ? 1 : 0));
+    Put("silent_fov_color", silentFovColor);
+    Put("aim_fov_filled", (aimFovFilled ? 1 : 0));
+    Put("aim_fov_glow", (aimFovGlow ? 1 : 0));
+    Put("aim_fov_color", aimFovColor);
     Put("aim_sticky", (aimSticky ? 1 : 0));
     Put("aim_team_check", (aimTeamCheck ? 1 : 0));
     Put("aim_health_check", (aimHealthCheck ? 1 : 0));
+    Put("aim_vis_check", (aimVisCheck ? 1 : 0));
     Put("aim_min_health", aimMinHealth);
     Put("aim_humanize", aimHumanize);
     Put("aim_humanizer", (aimHumanizer ? 1 : 0));
@@ -598,6 +875,8 @@ void Config::Save(const std::filesystem::path& path) const {
     Put("trigger_key", triggerKey);
     Put("trigger_fov_px", triggerFovPx);
     Put("trigger_delay_ms", triggerDelayMs);
+    Put("trigger_hitbox_mul", triggerHitboxMul);
+    Put("trigger_release_ms", triggerReleaseMs);
     Put("trigger_cooldown_ms", triggerCooldownMs);
     Put("trigger_knock_check", (triggerKnockCheck ? 1 : 0));
     Put("trigger_team_check", (triggerTeamCheck ? 1 : 0));
@@ -619,10 +898,136 @@ void Config::Save(const std::filesystem::path& path) const {
     Put("crosshair_gap", crosshairGap);
     Put("crosshair_size", crosshairSize);
     Put("crosshair_color", crosshairColor);
+    Put("crosshair_style", crosshairStyle);
+    Put("crosshair_segments", crosshairSegments);
+    Put("crosshair_rotation", crosshairRotationSpeed);
+    Put("crosshair_dot", (crosshairDot ? 1 : 0));
+    Put("crosshair_dot_color", crosshairDotColor);
+    Put("crosshair_dot_radius", crosshairDotRadius);
+    Put("crosshair_outline_color", crosshairOutlineColor);
+    Put("crosshair_outline_thickness", crosshairOutlineThickness);
+    Put("crosshair_follow", (crosshairFollowTarget ? 1 : 0));
     Put("autoclicker_enabled", (autoclickerEnabled ? 1 : 0));
     Put("autoclicker_key", autoclickerKey);
     Put("autoclicker_cps", autoclickerCps);
     Put("watermark_enabled", (watermarkEnabled ? 1 : 0));
+
+    // Matcha UI parity fields (reference video 2026-12-19).
+    Put("aim_sensitivity", aimSensitivity);
+    Put("aim_resolver", (aimResolver ? 1 : 0));
+    Put("aim_predict_resolver", (aimPredictResolver ? 1 : 0));
+    Put("aim_smooth_on", (aimSmoothOn ? 1 : 0));
+    Put("aim_smooth_resolver", (aimSmoothResolver ? 1 : 0));
+    Put("aim_fov_resolver", (aimFovResolver ? 1 : 0));
+    Put("aim_fov_style", aimFovStyle);
+    Put("aim_fov_color2", aimFovColor2);
+    Put("silent_fov_style", silentFovStyle);
+    Put("rage_method", (rageMethod ? 1 : 0));
+    Put("rage_type", rageType);
+    Put("silent_team_check", (silentTeamCheck ? 1 : 0));
+    Put("silent_vis_check", (silentVisCheck ? 1 : 0));
+    Put("silent_health_check", (silentHealthCheck ? 1 : 0));
+    Put("silent_sticky", (silentSticky ? 1 : 0));
+    Put("silent_distance", silentDistance);
+    Put("silent_fov_filled", (silentFovFilled ? 1 : 0));
+    Put("trigger_vis_check", (triggerVisCheck ? 1 : 0));
+    Put("esp_name_type", espNameType);
+    Put("esp_flag_box", (espFlagBox ? 1 : 0));
+    Put("esp_flag_name", (espFlagName ? 1 : 0));
+    Put("esp_color_health_text", espColorHealthText);
+    Put("esp_chams_mode", espChamsMode);
+    Put("esp_chams_effect", espChamsEffect);
+    Put("esp_chams_color_name", espChamsColorName);
+    Put("esp_tracer_origin", espTracerOrigin);
+    Put("esp_equipped_item", (espEquippedItem ? 1 : 0));
+    Put("esp_profile_picture", (espProfilePicture ? 1 : 0));
+    Put("esp_color_distance", espColorDistance);
+    Put("esp_color_equipped_item", espColorEquippedItem);
+    Put("esp_color_head_dot", espColorHeadDot);
+    Put("esp_color_head_dot_glow", espColorHeadDotGlow);
+    Put("esp_color_profile_picture", espColorProfilePicture);
+    Put("esp_oof_radius", espOofRadius);
+    Put("esp_oof_size", espOofSize);
+    Put("radar_type", radarType);
+    Put("crosshair_thickness", crosshairThickness);
+    Put("crosshair_outline_on", (crosshairOutlineOn ? 1 : 0));
+    Put("world_glow", (worldGlowEnabled ? 1 : 0));
+    Put("world_fog_distance", worldFogDistance);
+    Put("freecam_enabled", (freecamEnabled ? 1 : 0));
+    Put("freecam_key", freecamKey);
+    Put("freecam_teleport_click", (freecamTeleportClick ? 1 : 0));
+    Put("freecam_teleport_key", freecamTeleportKey);
+    Put("freecam_lock_character", (freecamLockCharacter ? 1 : 0));
+    Put("freecam_speed", freecamSpeed);
+    Put("waypoint_tween", (waypointTween ? 1 : 0));
+    Put("waypoint_tween_speed", waypointTweenSpeed);
+    Put("waypoint_visualize", (waypointVisualize ? 1 : 0));
+    Put("hitbox_key", hitboxKey);
+    Put("hitbox_visualize", (hitboxVisualize ? 1 : 0));
+    Put("hitbox_team_check", (hitboxTeamCheck ? 1 : 0));
+    Put("hitbox_health_check", (hitboxHealthCheck ? 1 : 0));
+    Put("hitbox_size", hitboxSize);
+    Put("hitbox_type", hitboxType);
+    Put("hover_key", hoverKey);
+    Put("hover_circle_color", hoverCircleColor);
+    Put("desync_enabled", (desyncEnabled ? 1 : 0));
+    Put("desync_key", desyncKey);
+    Put("desync_no_walk_anim", (desyncNoWalkAnim ? 1 : 0));
+    Put("desync_show_server", (desyncShowServer ? 1 : 0));
+    Put("desync_reset_on_off", (desyncResetOnOff ? 1 : 0));
+    Put("desync_use_tick", (desyncUseTick ? 1 : 0));
+    Put("desync_interval", desyncInterval);
+    Put("noclip_key", noclipKey);
+    Put("inf_jump", (infJump ? 1 : 0));
+    Put("click_tp_key", clickTpKey);
+    Put("jump_float", (jumpFloat ? 1 : 0));
+    Put("jump_height", jumpHeight);
+    Put("jump_color", jumpColor);
+    Put("explode_enabled", (explodeEnabled ? 1 : 0));
+    Put("explode_key", explodeKey);
+    Put("explode_method", explodeMethod);
+    Put("explode_multiply", explodeMultiply);
+    Put("opt_streamproof", (optStreamproof ? 1 : 0));
+    Put("opt_vsync", (optVSync ? 1 : 0));
+    Put("opt_auto_rescan", (optAutoRescan ? 1 : 0));
+    Put("opt_ingame_input", (optIngameInput ? 1 : 0));
+    Put("opt_set_roblox_fps", (optSetRobloxFps ? 1 : 0));
+    Put("opt_roblox_fps", optRobloxFps);
+    Put("opt_raycast", (optRaycast ? 1 : 0));
+    Put("opt_raycast_ms", optRaycastMs);
+    Put("opt_unsafe_luau", (optUnsafeLuau ? 1 : 0));
+    Put("opt_hybrid", (optHybrid ? 1 : 0));
+    Put("opt_usage", optUsage);
+    Put("ui_style", uiStyle);
+    Put("ui_dark_background", (uiDarkBackground ? 1 : 0));
+    Put("ui_snow", (uiSnow ? 1 : 0));
+    Put("ui_blur", (uiBlur ? 1 : 0));
+    Put("ui_glass", (uiGlass ? 1 : 0));
+    Put("eject_key", ejectKey);
+    Put("watermark_style", watermarkStyle);
+    Put("ui_view_explorer", (uiViewExplorer ? 1 : 0));
+    Put("explorer_update_ms", explorerUpdateMs);
+    Put("hud_keybind_list", (hudKeybindList ? 1 : 0));
+    Put("hud_notification_sound", (hudNotificationSound ? 1 : 0));
+    Put("hud_music_overlay", (hudMusicOverlay ? 1 : 0));
+    Put("hud_keystroke", (hudKeystroke ? 1 : 0));
+    Put("hud_lag_notifier", (hudLagNotifier ? 1 : 0));
+    Put("hud_array_list", (hudArrayList ? 1 : 0));
+    Put("npc_use_enabled", (npcUseEnabled ? 1 : 0));
+    Put("npc_auto", (npcAuto ? 1 : 0));
+    Put("teams_custom", (teamsCustom ? 1 : 0));
+    Put("teams_auto_allied", (teamsAutoAllied ? 1 : 0));
+    Put("config_tooltip", (configTooltip ? 1 : 0));
+    Put("user_display_name", Narrow(userDisplayName));
+    Put("esp_box_thickness", espBoxThickness);
+    Put("esp_corner_length", espCornerLength);
+    Put("esp_skeleton_thickness", espSkeletonThickness);
+    Put("esp_skeleton_style", espSkeletonStyle);
+    Put("esp_skeleton_head", (espSkeletonHead ? 1 : 0));
+    Put("esp_tracer_thickness", espTracerThickness);
+    Put("esp_head_dot_size", espHeadDotSize);
+    Put("esp_distance_unit", espDistanceUnit);
+    Put("presence_url", presenceUrl);
 
     ill_ini_save(document, Utf8Path(path).c_str());
     ill_ini_free(document);

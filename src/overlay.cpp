@@ -14,7 +14,7 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
 namespace {
-constexpr wchar_t kOverlayClass[] = L"RbExternalOverlay";
+constexpr wchar_t kOverlayClass[] = L"MochaOverlay";
 }
 
 bool Overlay::Init(HINSTANCE instance) {
@@ -323,16 +323,16 @@ bool Overlay::EnsureBuffers(int width, int height) {
     bitmap.bmiHeader.biBitCount = 32;
     bitmap.bmiHeader.biCompression = BI_RGB;
 
-    HDC screen = GetDC(nullptr);
+    HDC screen = m_screenDc != nullptr ? m_screenDc : GetDC(nullptr);
     m_memoryDc = CreateCompatibleDC(screen);
     m_dib = CreateDIBSection(m_memoryDc, &bitmap, DIB_RGB_COLORS, &m_dibBits, nullptr, 0);
     if (m_memoryDc == nullptr || m_dib == nullptr || m_dibBits == nullptr) {
-        ReleaseDC(nullptr, screen);
+        if (m_screenDc == nullptr) ReleaseDC(nullptr, screen);
         Fail(L"CreateDIBSection", HRESULT_FROM_WIN32(GetLastError()));
         return false;
     }
     SelectObject(m_memoryDc, m_dib);
-    ReleaseDC(nullptr, screen);
+    if (m_screenDc == nullptr) ReleaseDC(nullptr, screen);
     return true;
 }
 
@@ -340,15 +340,35 @@ bool Overlay::Present(int x, int y, int width, int height, int dirtyX, int dirty
                       int dirtyHeight) {
     if (width <= 0 || height <= 0) return true;
 
-    // Copy only the presented box on the GPU as well: a 300x200 ESP frame moves 240 KB instead of
-    // the 8 MB a full-screen CopyResource costs.
+    // Copy only the presented box into a staging texture of exactly that size, so the GPU readback
+    // maps a few hundred rows instead of the whole client-sized surface every frame.
+    if (m_stage == nullptr || m_stageWidth != width || m_stageHeight != height) {
+        if (m_stage != nullptr) {
+            m_stage->Release();
+            m_stage = nullptr;
+        }
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width);
+        desc.Height = static_cast<UINT>(height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(m_device->CreateTexture2D(&desc, nullptr, &m_stage))) {
+            m_stage = nullptr;
+            return false;
+        }
+        m_stageWidth = width;
+        m_stageHeight = height;
+    }
     D3D11_BOX box{static_cast<UINT>(x), static_cast<UINT>(y), 0, static_cast<UINT>(x + width),
                   static_cast<UINT>(y + height), 1};
-    m_context->CopySubresourceRegion(m_readback, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0,
-                                     m_frame, 0, &box);
+    m_context->CopySubresourceRegion(m_stage, 0, 0, 0, 0, m_frame, 0, &box);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(m_context->Map(m_readback, 0, D3D11_MAP_READ, 0, &mapped))) {
+    if (FAILED(m_context->Map(m_stage, 0, D3D11_MAP_READ, 0, &mapped))) {
         return false;
     }
 
@@ -364,25 +384,31 @@ bool Overlay::Present(int x, int y, int width, int height, int dirtyX, int dirty
                     0, static_cast<std::size_t>(width) * 4);
     }
     if (dirtyWidth > 0 && dirtyHeight > 0) {
-        const std::size_t copyBytes = static_cast<std::size_t>(dirtyWidth) * 4;
-        for (int row = 0; row < dirtyHeight; ++row) {
-            std::memcpy(destination + static_cast<std::size_t>(dirtyY + row) * dibPitch +
-                            static_cast<std::size_t>(dirtyX) * 4,
-                        source + static_cast<std::size_t>(dirtyY + row) * mapped.RowPitch +
-                            static_cast<std::size_t>(dirtyX) * 4,
-                        copyBytes);
+        const int localX = dirtyX - x;
+        const int localY = dirtyY - y;
+        if (localX >= 0 && localY >= 0 && localX + dirtyWidth <= width &&
+            localY + dirtyHeight <= height) {
+            const std::size_t copyBytes = static_cast<std::size_t>(dirtyWidth) * 4;
+            for (int row = 0; row < dirtyHeight; ++row) {
+                std::memcpy(destination + static_cast<std::size_t>(dirtyY + row) * dibPitch +
+                                static_cast<std::size_t>(dirtyX) * 4,
+                            source + static_cast<std::size_t>(localY + row) * mapped.RowPitch +
+                                static_cast<std::size_t>(localX) * 4,
+                            copyBytes);
+            }
         }
     }
-    m_context->Unmap(m_readback, 0);
+    m_context->Unmap(m_stage, 0);
 
-    HDC screen = GetDC(nullptr);
+    if (m_screenDc == nullptr) m_screenDc = GetDC(nullptr);
+    HDC screen = m_screenDc != nullptr ? m_screenDc : GetDC(nullptr);
     POINT destinationPoint{m_targetRect.left + x, m_targetRect.top + y};
     SIZE size{width, height};
     POINT sourcePoint{x, y};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     const BOOL ok = UpdateLayeredWindow(m_hwnd, screen, &destinationPoint, &size,
                                         m_memoryDc, &sourcePoint, 0, &blend, ULW_ALPHA);
-    ReleaseDC(nullptr, screen);
+    if (m_screenDc == nullptr) ReleaseDC(nullptr, screen);
     return ok != FALSE;
 }
 
@@ -433,6 +459,12 @@ void Overlay::DestroyBuffers() {
         m_memoryDc = nullptr;
     }
     m_dibBits = nullptr;
+    if (m_stage != nullptr) {
+        m_stage->Release();
+        m_stage = nullptr;
+        m_stageWidth = 0;
+        m_stageHeight = 0;
+    }
     if (m_readback != nullptr) {
         m_readback->Release();
         m_readback = nullptr;
@@ -461,6 +493,10 @@ void Overlay::Shutdown() {
         m_imguiReady = false;
     }
     DestroyBuffers();
+    if (m_screenDc != nullptr) {
+        ReleaseDC(nullptr, m_screenDc);
+        m_screenDc = nullptr;
+    }
 
     if (m_context != nullptr) {
         m_context->Release();

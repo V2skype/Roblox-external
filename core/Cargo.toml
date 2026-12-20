@@ -1,12 +1,12 @@
 [package]
-name = "illuminati_core"
+name = "mocha_core"
 version = "0.1.0"
 edition = "2021"
-description = "ILLUMINATI core: config document, telemetry and hotkey naming for the external overlay"
+description = "MOCHA core: config document, telemetry and hotkey naming for the external overlay"
 publish = false
 
 [lib]
-name = "illuminati_core"
+name = "mocha_core"
 crate-type = ["staticlib"]
 path = "src/lib.rs"
 

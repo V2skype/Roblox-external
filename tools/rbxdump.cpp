@@ -17,6 +17,8 @@
 //   * the object-graph offsets: RealDataModel, Workspace, CurrentCamera, Camera
 //     Subject, Players, LocalPlayer, Player.ModelInstance, Player.Team, the view
 //     matrix and the viewport dimensions
+//   * Workspace.World and World.Primitives: the part vector is recognised by its
+//     entries pointing at Primitives whose Owner points back at the BasePart
 // What it can only verify, not rediscover, and reports as "compiled" when the
 // compiled values still read back correctly:
 //   * Humanoid float/byte fields and the Primitive fields. These are struct layout,
@@ -505,6 +507,7 @@ struct Scene {
     uintptr_t teamOffset = 0;
 
     uintptr_t fakeSlot = 0;    // writable slot whose value is holder.object, if any
+    uintptr_t mouseService = 0;
 
     bool HaveWorkspace() const { return workspace != 0; }
     bool HaveCamera() const { return camera != 0; }
@@ -551,32 +554,49 @@ bool CouldBeDataModel(const Proc& process, Reader& reader, uintptr_t object) {
            reader.ClassIs(workspace, "Workspace");
 }
 
-// Resolve an object that is either a DataModel itself or a holder whose +offset field
-// points at one (the "fake DataModel" wrapper).
+// True when `holder + offset` holds a DataModel (an object that owns a Workspace).
+bool HolderAt(const Proc& process, Reader& reader,
+              std::unordered_map<uintptr_t, WorkspaceHit>& workspaceCache, uintptr_t holder,
+              uintptr_t offset, Holder& out) {
+    uintptr_t dataModel = 0;
+    if (!ReadQ(process, holder + offset, dataModel) || !Canonical(dataModel)) return false;
+    if (!FindWorkspace(process, reader, workspaceCache, dataModel).ok) return false;
+    out.object = holder;
+    out.dataModel = dataModel;
+    out.offset = offset;
+    out.identity = false;
+    return true;
+}
+
+// Resolve an object that is either a DataModel itself, a holder whose +hint field points at one
+// (the static "fake DataModel" slot), or one field away from such a holder. The VisualEngine is
+// the third case on current builds: VisualEngine + VisualEngineFakeDataModel is the holder and
+// holder + FakeDataModelRealDataModel is the DataModel, so following only the hint on the
+// VisualEngine itself never finds the DataModel. `out.object` is the holder that carries the
+// DataModel pointer at `out.offset`.
 bool ResolveHolder(const Proc& process, Reader& reader,
                    std::unordered_map<uintptr_t, WorkspaceHit>& workspaceCache, uintptr_t object,
                    uintptr_t dataModelHintOffset, Holder& out) {
-    uintptr_t candidate = 0;
-    if (Read(process, object + dataModelHintOffset, candidate) && Canonical(candidate)) {
-        const WorkspaceHit hit = FindWorkspace(process, reader, workspaceCache, candidate);
-        if (hit.ok) {
-            out.object = object;
-            out.dataModel = candidate;
-            out.offset = dataModelHintOffset;
-            out.identity = false;
-            return true;
-        }
+    if (HolderAt(process, reader, workspaceCache, object, dataModelHintOffset, out)) return true;
+    // One field down: object + field is a holder whose +hint points at a DataModel.
+    const auto holders = FindFields(process, object, 0x2000, [&](uintptr_t field) {
+        Holder probe;
+        return HolderAt(process, reader, workspaceCache, field, dataModelHintOffset, probe);
+    });
+    if (!holders.empty()) {
+        return HolderAt(process, reader, workspaceCache, holders.front().second,
+                        dataModelHintOffset, out);
     }
-    // Search the holder for a pointer to a DataModel.
+    // One field down: object + field is the DataModel itself.
     const auto fields = FindFields(process, object, 0x2000, [&](uintptr_t field) {
         return CouldBeDataModel(process, reader, field) &&
                FindWorkspace(process, reader, workspaceCache, field).ok;
     });
     if (!fields.empty()) {
-        out.object = object;
-        out.offset = fields.front().first;
+        out.object = fields.front().second;
+        out.offset = 0;
         out.dataModel = fields.front().second;
-        out.identity = false;
+        out.identity = true;
         return true;
     }
     // The object may itself be the DataModel.
@@ -625,14 +645,19 @@ bool FindCamera(const Proc& process, Reader& reader, Scene& scene) {
         reader.ClassIn(subject, {"Humanoid", "Model"})) {
         scene.subject = subject;
         scene.subjectOffset = RbxOffsets::CameraSubject;
-    } else {
+    } else if (Canonical(subject)) {
+        // The hinted field holds a pointer, just not a Humanoid/Model: treat the slot as moved
+        // and accept a rediscovery only when exactly one field fits.
         const auto fields = FindFields(process, scene.camera, 0x1000, [&](uintptr_t candidate) {
             return reader.ClassIn(candidate, {"Humanoid", "Model"});
         });
-        if (fields.empty()) return true;  // camera without a subject is still usable
-        scene.subjectOffset = fields.front().first;
-        scene.subject = fields.front().second;
+        if (fields.size() == 1) {
+            scene.subjectOffset = fields.front().first;
+            scene.subject = fields.front().second;
+        }
     }
+    // A null/zero field is a camera with no subject attached (not a moved offset): the hint
+    // stays as it is and no other field is taken in its place.
 
     scene.subjectIsHumanoid = reader.ClassIs(scene.subject, "Humanoid");
     if (scene.subjectIsHumanoid) {
@@ -671,6 +696,24 @@ bool FindPlayers(const Proc& process, Reader& reader, Scene& scene) {
     return true;
 }
 
+bool FindMouseService(const Proc& process, Reader& reader, Scene& scene) {
+    std::vector<uintptr_t> children;
+    if (reader.Children(scene.holder.dataModel, children)) {
+        for (const uintptr_t child : children) {
+            if (reader.ClassIs(child, "MouseService")) {
+                scene.mouseService = child;
+                return true;
+            }
+        }
+    }
+    const auto fields = FindFields(process, scene.holder.dataModel, 0x3000, [&](uintptr_t candidate) {
+        return reader.ClassIs(candidate, "MouseService");
+    });
+    if (fields.empty()) return false;
+    scene.mouseService = fields.front().second;
+    return true;
+}
+
 bool FindLocalPlayer(const Proc& process, Reader& reader, Scene& scene) {
     if (scene.players == 0) return false;
     uintptr_t local = 0;
@@ -694,7 +737,8 @@ bool FindLocalPlayer(const Proc& process, Reader& reader, Scene& scene) {
         Canonical(model) && reader.ClassIs(model, "Model")) {
         scene.playerModel = model;
         scene.playerModelOffset = RbxOffsets::PlayerModelInstance;
-    } else {
+    } else if (Canonical(model)) {
+        // A pointer of another class means the slot may have moved; only a unique field fits.
         const auto fields = FindFields(process, scene.localPlayer, 0x800, [&](uintptr_t candidate) {
             if (!reader.ClassIs(candidate, "Model")) return false;
             std::vector<uintptr_t> parts;
@@ -704,26 +748,29 @@ bool FindLocalPlayer(const Proc& process, Reader& reader, Scene& scene) {
             }
             return false;
         });
-        if (!fields.empty()) {
+        if (fields.size() == 1) {
             scene.playerModelOffset = fields.front().first;
             scene.playerModel = fields.front().second;
         }
     }
+    // A null field means the character is not spawned (or has no Model right now); that is not
+    // a moved offset, so no substitute field is taken.
 
     uintptr_t team = 0;
     if (Read(process, scene.localPlayer + RbxOffsets::PlayerTeam, team) && Canonical(team) &&
         reader.ClassIs(team, "Team")) {
         scene.teamOffset = RbxOffsets::PlayerTeam;
         scene.playerTeam = team;
-    } else {
+    } else if (Canonical(team)) {
         const auto fields = FindFields(process, scene.localPlayer, 0x800, [&](uintptr_t candidate) {
             return reader.ClassIs(candidate, "Team");
         });
-        if (!fields.empty()) {
+        if (fields.size() == 1) {
             scene.teamOffset = fields.front().first;
             scene.playerTeam = fields.front().second;
         }
     }
+    // Zero is the normal value in a game without teams; the hint stays and the report says so.
     return true;
 }
 
@@ -832,8 +879,18 @@ const Field kFields[] = {
     {"data_model_script_context", "DataModelScriptContext", &RbxOffsets::DataModelScriptContext},
     {"workspace_current_camera", "WorkspaceCurrentCamera", &RbxOffsets::WorkspaceCurrentCamera},
     {"camera_subject", "CameraSubject", &RbxOffsets::CameraSubject},
+    {"camera_type", "CameraType", &RbxOffsets::CameraType},
     {"camera_field_of_view", "CameraFieldOfView", &RbxOffsets::CameraFieldOfView},
     {"camera_position", "CameraPosition", &RbxOffsets::CameraPosition},
+    {"camera_rotation", "CameraRotation", &RbxOffsets::CameraRotation},
+    {"camera_viewport", "CameraViewport", &RbxOffsets::CameraViewport},
+    {"camera_viewport_size", "CameraViewportSize", &RbxOffsets::CameraViewportSize},
+    {"mouse_service_mouse_position", "MouseServiceMousePosition",
+     &RbxOffsets::MouseServiceMousePosition},
+    {"mouse_service_input_object", "MouseServiceInputObject",
+     &RbxOffsets::MouseServiceInputObject},
+    {"mouse_service_input_object2", "MouseServiceInputObject2",
+     &RbxOffsets::MouseServiceInputObject2},
     {"visual_engine_view_matrix", "VisualEngineViewMatrix", &RbxOffsets::VisualEngineViewMatrix},
     {"visual_engine_dimensions", "VisualEngineDimensions", &RbxOffsets::VisualEngineDimensions},
     {"instance_class_descriptor", "InstanceClassDescriptor", &RbxOffsets::InstanceClassDescriptor},
@@ -1103,52 +1160,511 @@ void VerifyPrimitive(const Proc& process, Reader& reader, uintptr_t rootPart) {
     }
 }
 
+// A Primitive is accepted only when its size and position are sane and its Owner points at a
+// BasePart whose BasePart.Primitive points straight back at it. That round trip is what makes
+// a random heap vector look nothing like the world part list.
+bool PrimitiveLooksValid(const Proc& process, uintptr_t primitive) {
+    float size[3]{};
+    float position[3]{};
+    uintptr_t owner = 0;
+    uintptr_t back = 0;
+    if (!ReadBytes(process, primitive + RbxOffsets::PrimitiveSize, size, sizeof(size))) return false;
+    if (!(size[0] > 0.0f && size[1] > 0.0f && size[2] > 0.0f && size[0] < 1.0e5f &&
+          size[1] < 1.0e5f && size[2] < 1.0e5f)) {
+        return false;
+    }
+    if (!ReadBytes(process, primitive + RbxOffsets::PrimitivePosition, position, sizeof(position))) {
+        return false;
+    }
+    if (!std::isfinite(position[0]) || !std::isfinite(position[1]) ||
+        !std::isfinite(position[2]) || std::fabs(position[0]) > 1.0e6f ||
+        std::fabs(position[1]) > 1.0e6f || std::fabs(position[2]) > 1.0e6f) {
+        return false;
+    }
+    if (!ReadQ(process, primitive + RbxOffsets::PrimitiveOwner, owner) || !Canonical(owner)) {
+        return false;
+    }
+    if (!ReadQ(process, owner + RbxOffsets::BasePartPrimitive, back)) return false;
+    return back == primitive;
+}
+
+struct WorldVector {
+    uintptr_t offset = 0;  // field inside World holding { begin, end, capacity }
+    std::size_t count = 0;
+    std::size_t valid = 0;
+    std::size_t sampled = 0;
+};
+
+bool ProbeWorldVector(const Proc& process, uintptr_t world, uintptr_t offset, WorldVector& out) {
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!ReadQ(process, world + offset, begin) || !ReadQ(process, world + offset + 8, end)) {
+        return false;
+    }
+    if (!Canonical(begin) || !Canonical(end) || end <= begin) return false;
+    const uint64_t bytes = end - begin;
+    if (bytes % 8 != 0) return false;
+    const uint64_t count = bytes / 8;
+    if (count == 0 || count > 400000) return false;
+
+    const std::size_t sample = static_cast<std::size_t>(std::min<uint64_t>(count, 32));
+    std::vector<uintptr_t> entries(sample);
+    const std::size_t got = ReadPartial(process, begin, entries.data(), sample * 8);
+    const std::size_t read = got / 8;
+    if (read == 0) return false;
+    std::size_t valid = 0;
+    for (std::size_t i = 0; i < read; ++i) {
+        if (Canonical(entries[i]) && !InModule(process, entries[i]) &&
+            PrimitiveLooksValid(process, entries[i])) {
+            ++valid;
+        }
+    }
+    // The first entries can include primitives that are not BaseParts; the vector is the
+    // real one when at least half of the sampled entries pass the round-trip check.
+    if (valid == 0 || valid * 2 < read) return false;
+    out.offset = offset;
+    out.count = static_cast<std::size_t>(count);
+    out.valid = valid;
+    out.sampled = read;
+    return true;
+}
+
+bool RediscoverWorldVector(const Proc& process, uintptr_t world, WorldVector& out) {
+    std::vector<unsigned char> block(0x2000);
+    const std::size_t got = ReadPartial(process, world, block.data(), block.size());
+    for (std::size_t offset = 0; offset + 16 <= got; offset += 8) {
+        if (ProbeWorldVector(process, world, offset, out)) return true;
+    }
+    return false;
+}
+
 void VerifyWorld(const Proc& process, Scene& scene) {
     if (!scene.HaveWorkspace()) {
         SetItem("workspace_world", RbxOffsets::WorkspaceWorld, State::Missing, "no Workspace");
-        return;
-    }
-    uintptr_t world = 0;
-    if (!ReadQ(process, scene.workspace + RbxOffsets::WorkspaceWorld, world) || !Canonical(world)) {
-        SetItem("workspace_world", RbxOffsets::WorkspaceWorld, State::Missing, "unreadable");
-        SetItem("world_primitives", RbxOffsets::WorldPrimitives, State::Missing, "no World");
-        return;
-    }
-    uintptr_t begin = 0;
-    uintptr_t end = 0;
-    if (!ReadQ(process, world + RbxOffsets::WorldPrimitives, begin) ||
-        !ReadQ(process, world + RbxOffsets::WorldPrimitives + 8, end) || !Canonical(begin) ||
-        !Canonical(end) || end <= begin) {
-        SetItem("workspace_world", RbxOffsets::WorkspaceWorld, State::Missing,
-                "World found, part vector not");
-        SetItem("world_primitives", RbxOffsets::WorldPrimitives, State::Missing,
-                "part vector unreadable");
-        return;
-    }
-    const uint64_t count = (end - begin) / 8;
-    if (count == 0 || count > 500000) {
-        SetItem("workspace_world", RbxOffsets::WorkspaceWorld, State::Missing,
-                "implausible part count " + std::to_string(count));
-        SetItem("world_primitives", RbxOffsets::WorldPrimitives, State::Missing,
-                "implausible part count");
+        SetItem("world_primitives", RbxOffsets::WorldPrimitives, State::Missing, "no Workspace");
         return;
     }
 
-    std::size_t valid = 0;
-    const std::size_t sample = std::min<std::size_t>(count, 16);
-    for (std::size_t i = 0; i < sample; ++i) {
-        uintptr_t primitive = 0;
-        if (!ReadQ(process, begin + i * 8, primitive) || !Canonical(primitive)) continue;
-        float size[3]{};
-        if (!ReadBytes(process, primitive + RbxOffsets::PrimitiveSize, size, sizeof(size))) {
-            continue;
-        }
-        if (size[0] > 0.0f && size[1] > 0.0f && size[2] > 0.0f) ++valid;
+    uintptr_t world = 0;
+    uintptr_t worldOffset = RbxOffsets::WorkspaceWorld;
+    bool worldRediscovered = false;
+    if (!ReadQ(process, scene.workspace + worldOffset, world) || !Canonical(world) ||
+        InModule(process, world)) {
+        world = 0;
     }
-    SetItem("workspace_world", RbxOffsets::WorkspaceWorld, State::Verified,
-            std::to_string(count) + " parts");
-    SetItem("world_primitives", RbxOffsets::WorldPrimitives, State::Verified,
-            std::to_string(valid) + "/" + std::to_string(sample) + " sampled parts valid");
+    WorldVector vector;
+    if (world != 0 && RediscoverWorldVector(process, world, vector)) {
+        // The hinted World is good; the vector may have moved inside it, which the scan
+        // above already handles.
+    } else {
+        // The World pointer itself moved. Look through the Workspace's pointer fields for an
+        // object that carries the validated primitive vector.
+        world = 0;
+        std::vector<unsigned char> block(0x2000);
+        const std::size_t got = ReadPartial(process, scene.workspace, block.data(), block.size());
+        for (std::size_t offset = 0; offset + 8 <= got; offset += 8) {
+            uintptr_t candidate = 0;
+            std::memcpy(&candidate, block.data() + offset, sizeof(candidate));
+            if (!Canonical(candidate) || InModule(process, candidate)) continue;
+            WorldVector probe;
+            if (!RediscoverWorldVector(process, candidate, probe)) continue;
+            world = candidate;
+            worldOffset = offset;
+            vector = probe;
+            worldRediscovered = true;
+            break;
+        }
+    }
+
+    if (world == 0) {
+        SetItem("workspace_world", RbxOffsets::WorkspaceWorld, State::Missing,
+                "no field of the Workspace leads to a validated primitive vector");
+        SetItem("world_primitives", RbxOffsets::WorldPrimitives, State::Missing, "no World");
+        return;
+    }
+
+    SetItem("workspace_world", worldOffset, worldRediscovered ? State::Rediscovered : State::Verified,
+            std::to_string(vector.count) + " parts" +
+                (worldRediscovered ? " (World found by primitive-vector scan)" : ""));
+    SetItem("world_primitives", vector.offset,
+            vector.offset == RbxOffsets::WorldPrimitives ? State::Verified : State::Rediscovered,
+            std::to_string(vector.valid) + "/" + std::to_string(vector.sampled) +
+                " sampled parts valid (owner round trip)");
+}
+
+// ---------------------------------------------------------------- silent aim fields
+
+// The client's own window, used only to turn the desktop cursor into client pixels so the
+// cursor field can be checked the same way the overlay checks it (GetCursorPos + ScreenToClient).
+struct WindowSearch {
+    DWORD pid = 0;
+    HWND best = nullptr;
+    long bestArea = 0;
+};
+
+BOOL CALLBACK FindClientWindow(HWND window, LPARAM param) {
+    auto* search = reinterpret_cast<WindowSearch*>(param);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid != search->pid || !IsWindowVisible(window)) return TRUE;
+    RECT client{};
+    if (!GetClientRect(window, &client)) return TRUE;
+    const long width = client.right - client.left;
+    const long height = client.bottom - client.top;
+    const long area = width > 0 && height > 0 ? width * height : 0;
+    if (area > search->bestArea) {
+        search->bestArea = area;
+        search->best = window;
+    }
+    return TRUE;
+}
+
+// Cursor position in the client area of the Roblox window. False when the window is not found
+// or the cursor is not over the client area (the field can only be checked while it is).
+bool ClientCursor(DWORD pid, float& x, float& y, bool& focused) {
+    WindowSearch search;
+    search.pid = pid;
+    EnumWindows(FindClientWindow, reinterpret_cast<LPARAM>(&search));
+    if (search.best == nullptr) return false;
+    const HWND foreground = GetForegroundWindow();
+    focused = foreground != nullptr &&
+              GetAncestor(foreground, GA_ROOT) == GetAncestor(search.best, GA_ROOT);
+    POINT point{};
+    if (!GetCursorPos(&point)) return false;
+    if (!ScreenToClient(search.best, &point)) return false;
+    RECT client{};
+    if (!GetClientRect(search.best, &client)) return false;
+    if (point.x < 0 || point.y < 0 || point.x > client.right || point.y > client.bottom) {
+        return false;
+    }
+    x = static_cast<float>(point.x);
+    y = static_cast<float>(point.y);
+    return true;
+}
+
+// Scans `object` for the one aligned float pair that sits on the cursor (same 4 px match and
+// unique-match rule the overlay's Experimental mouse method uses).
+bool FindCursorPair(const Proc& process, uintptr_t object, float cursorX, float cursorY,
+                    uintptr_t& offset) {
+    if (object == 0) return false;
+    unsigned char block[0x200]{};
+    const std::size_t got = ReadPartial(process, object, block, sizeof(block));
+    uintptr_t found = 0;
+    int matches = 0;
+    for (std::size_t at = 0; at + sizeof(float) * 2 <= got; at += sizeof(float)) {
+        float pair[2];
+        std::memcpy(pair, block + at, sizeof(pair));
+        if (!std::isfinite(pair[0]) || !std::isfinite(pair[1])) continue;
+        if (std::fabs(pair[0] - cursorX) > 4.0f || std::fabs(pair[1] - cursorY) > 4.0f) continue;
+        found = at;
+        ++matches;
+    }
+    if (matches != 1) return false;
+    offset = found;
+    return true;
+}
+
+std::string PairText(const float pair[2]) {
+    char buffer[64]{};
+    std::snprintf(buffer, sizeof(buffer), "%.0f, %.0f", static_cast<double>(pair[0]),
+                  static_cast<double>(pair[1]));
+    return buffer;
+}
+
+std::string PairText(float x, float y) {
+    char buffer[64]{};
+    std::snprintf(buffer, sizeof(buffer), "%.0f, %.0f", static_cast<double>(x),
+                  static_cast<double>(y));
+    return buffer;
+}
+
+std::string SizeText(float width, float height) {
+    char buffer[64]{};
+    std::snprintf(buffer, sizeof(buffer), "%.0f x %.0f", static_cast<double>(width),
+                  static_cast<double>(height));
+    return buffer;
+}
+
+std::string HexText(uintptr_t value) {
+    char buffer[24]{};
+    std::snprintf(buffer, sizeof(buffer), "%llX", static_cast<unsigned long long>(value));
+    return buffer;
+}
+
+void VerifyAim(const Proc& process, Reader& reader, const Scene& scene) {
+    const uintptr_t camera = scene.camera;
+    if (camera == 0) {
+        for (const char* key : {"camera_type", "camera_rotation", "camera_viewport",
+                                "camera_viewport_size"}) {
+            SetItem(key, *FindItem(key)->field->target, State::Missing, "no camera resolved");
+        }
+    } else {
+        // CameraType: small enum (0=Eye .. 7=Orbital, 6=Scriptable seen live).
+        uint32_t type = 0;
+        if (Read(process, camera + RbxOffsets::CameraType, type) && type <= 8) {
+            SetItem("camera_type", RbxOffsets::CameraType, State::Verified,
+                    "type " + std::to_string(type));
+        } else {
+            SetItem("camera_type", RbxOffsets::CameraType, State::Missing,
+                    "not a CameraType value in 0..8");
+        }
+
+        // Camera CFrame: 9 rotation floats (row-major, orthonormal rows) and the translation
+        // 0x24 bytes later, which is CameraPosition when the two offsets are paired.
+        float frame[12]{};
+        float position[3]{};
+        bool rotationOk = ReadBytes(process, camera + RbxOffsets::CameraRotation, frame, sizeof(frame));
+        if (rotationOk) {
+            for (int i = 0; i < 12 && rotationOk; ++i) rotationOk = std::isfinite(frame[i]);
+        }
+        if (rotationOk) {
+            for (int row = 0; row < 3 && rotationOk; ++row) {
+                const float* r = frame + row * 3;
+                const float length = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+                rotationOk = std::isfinite(length) && std::fabs(length - 1.0f) < 0.03f;
+            }
+            for (int a = 0; a < 3 && rotationOk; ++a) {
+                for (int b = a + 1; b < 3 && rotationOk; ++b) {
+                    const float* ra = frame + a * 3;
+                    const float* rb = frame + b * 3;
+                    rotationOk =
+                        std::fabs(ra[0] * rb[0] + ra[1] * rb[1] + ra[2] * rb[2]) < 0.03f;
+                }
+            }
+        }
+        const bool positionOk =
+            ReadBytes(process, camera + RbxOffsets::CameraPosition, position, sizeof(position)) &&
+            std::isfinite(position[0]) && std::isfinite(position[1]) &&
+            std::isfinite(position[2]) && std::fabs(position[0]) < 1.0e6f &&
+            std::fabs(position[1]) < 1.0e6f && std::fabs(position[2]) < 1.0e6f;
+        if (rotationOk) {
+            std::string note = "orthonormal 3x3 rows";
+            if (RbxOffsets::CameraPosition == RbxOffsets::CameraRotation + 0x24 && positionOk &&
+                std::fabs(frame[9] - position[0]) <= 1.0e-2f &&
+                std::fabs(frame[10] - position[1]) <= 1.0e-2f &&
+                std::fabs(frame[11] - position[2]) <= 1.0e-2f) {
+                note += ", translation equals CameraPosition";
+            }
+            SetItem("camera_rotation", RbxOffsets::CameraRotation, State::Verified, note);
+        } else {
+            SetItem("camera_rotation", RbxOffsets::CameraRotation, State::Missing,
+                    "12 floats are not an orthonormal CFrame");
+        }
+
+        // The two coordinate spaces the silent-aim encodings read:
+        //   CameraViewportSize - float pair (W, H) right behind the packed field
+        //   CameraViewport     - packed int16 pair {x, y} that reads (W, H) while not spoofed
+        float dims[2]{};
+        const bool dimsOk =
+            ReadBytes(process, camera + RbxOffsets::CameraViewportSize, dims, sizeof(dims)) &&
+            std::isfinite(dims[0]) && std::isfinite(dims[1]) && dims[0] >= 320.0f &&
+            dims[1] >= 240.0f && dims[0] <= 8192.0f && dims[1] <= 8192.0f;
+        if (dimsOk) {
+            SetItem("camera_viewport_size", RbxOffsets::CameraViewportSize, State::Verified,
+                    PairText(dims));
+        } else {
+            SetItem("camera_viewport_size", RbxOffsets::CameraViewportSize, State::Missing,
+                    "not a viewport-sized float pair");
+        }
+
+        float engineDims[4]{};
+        const bool engineDimsOk =
+            ReadBytes(process, scene.visual + RbxOffsets::VisualEngineDimensions, engineDims,
+                      sizeof(engineDims)) &&
+            std::isfinite(engineDims[0]) && std::isfinite(engineDims[1]) &&
+            engineDims[0] >= 320.0f && engineDims[1] >= 240.0f && engineDims[0] <= 8192.0f &&
+            engineDims[1] <= 8192.0f;
+        if (engineDimsOk) {
+            SetItem("visual_engine_dimensions", RbxOffsets::VisualEngineDimensions, State::Verified,
+                    PairText(engineDims));
+        } else {
+            SetItem("visual_engine_dimensions", RbxOffsets::VisualEngineDimensions, State::Missing,
+                    "not a viewport-sized float pair");
+        }
+
+        const bool haveDims = dimsOk || engineDimsOk;
+        const float viewW = dimsOk ? dims[0] : engineDims[0];
+        const float viewH = dimsOk ? dims[1] : engineDims[1];
+        unsigned char raw[4]{};
+        int fieldX = 0;
+        int fieldY = 0;
+        bool pairRead =
+            ReadBytes(process, camera + RbxOffsets::CameraViewport, raw, sizeof(raw));
+        if (pairRead) {
+            uint32_t word = 0;
+            std::memcpy(&word, raw, sizeof(word));
+            const int low = static_cast<int>(word & 0xFFFFu);
+            const int high = static_cast<int>((word >> 16) & 0xFFFFu);
+            fieldX = low >= 0x8000 ? low - 0x10000 : low;
+            fieldY = high >= 0x8000 ? high - 0x10000 : high;
+        }
+        const bool atRest = pairRead && haveDims &&
+                            std::fabs(static_cast<float>(fieldX) - viewW) <= 8.0f &&
+                            std::fabs(static_cast<float>(fieldY) - viewH) <= 8.0f;
+        if (atRest) {
+            SetItem("camera_viewport", RbxOffsets::CameraViewport, State::Verified,
+                    "rest pair " + std::to_string(fieldX) + ", " + std::to_string(fieldY) +
+                        " equals viewport " + SizeText(viewW, viewH));
+        } else if (pairRead) {
+            // Rediscover: the rest pair equals the viewport size, so scan the camera object for a
+            // unique aligned packed pair that matches it. Nothing is changed on the client, and the
+            // mouse does not need to move for this identity to hold.
+            uintptr_t foundAt = 0;
+            int matches = 0;
+            if (haveDims) {
+                std::vector<unsigned char> block(0x1000);
+                const std::size_t got = ReadPartial(process, camera, block.data(), block.size());
+                for (std::size_t at = 0; at + 4 <= got; at += 2) {
+                    const uint16_t x = static_cast<uint16_t>(block[at]) |
+                                       (static_cast<uint16_t>(block[at + 1]) << 8);
+                    const uint16_t y = static_cast<uint16_t>(block[at + 2]) |
+                                       (static_cast<uint16_t>(block[at + 3]) << 8);
+                    const int px = x >= 0x8000 ? static_cast<int>(x) - 0x10000 : x;
+                    const int py = y >= 0x8000 ? static_cast<int>(y) - 0x10000 : y;
+                    if (std::fabs(static_cast<float>(px) - viewW) > 8.0f ||
+                        std::fabs(static_cast<float>(py) - viewH) > 8.0f) {
+                        continue;
+                    }
+                    foundAt = at;
+                    ++matches;
+                }
+            }
+            if (matches == 1) {
+                SetItem("camera_viewport", foundAt, State::Rediscovered,
+                        "unique rest pair in the camera (hint +0x" +
+                            HexText(RbxOffsets::CameraViewport) + " read " +
+                            std::to_string(fieldX) + ", " + std::to_string(fieldY) + ")");
+            } else {
+                SetItem("camera_viewport", RbxOffsets::CameraViewport, State::Missing,
+                        "reads " + std::to_string(fieldX) + ", " + std::to_string(fieldY) +
+                            " not viewport " + SizeText(viewW, viewH) + " (" +
+                            std::to_string(matches) + " other candidates in the camera)");
+            }
+        } else {
+            SetItem("camera_viewport", RbxOffsets::CameraViewport, State::Missing, "unreadable");
+        }
+    }
+
+    // MouseService: the cursor field the mouse-position silent methods write.
+    const uintptr_t service = scene.mouseService;
+    if (service == 0) {
+        for (const char* key : {"mouse_service_mouse_position", "mouse_service_input_object",
+                                "mouse_service_input_object2"}) {
+            SetItem(key, *FindItem(key)->field->target, State::Missing,
+                    "no MouseService in the DataModel children");
+        }
+        return;
+    }
+
+    float cursorX = 0.0f;
+    float cursorY = 0.0f;
+    bool focused = false;
+    const bool cursorKnown = ClientCursor(process.pid, cursorX, cursorY, focused);
+
+    // InputObject: the object MouseService points at that actually holds the cursor.
+    uintptr_t input = 0;
+    uintptr_t inputSlot = RbxOffsets::MouseServiceInputObject;
+    auto slotPointer = [&](uintptr_t slot, uintptr_t& value) {
+        return ReadQ(process, service + slot, value) && Canonical(value) &&
+               (value & 7) == 0 && !(value >= service && value < service + 0x1000);
+    };
+    uintptr_t candidate = 0;
+    if (slotPointer(inputSlot, candidate) && reader.ClassIs(candidate, "InputObject")) {
+        input = candidate;
+        SetItem("mouse_service_input_object", inputSlot, State::Verified,
+                "-> class InputObject");
+    } else {
+        const auto fields = FindFields(process, service, 0x1000, [&](uintptr_t field) {
+            return reader.ClassIs(field, "InputObject");
+        });
+        if (!fields.empty()) {
+            inputSlot = fields.front().first;
+            input = fields.front().second;
+            SetItem("mouse_service_input_object", inputSlot, State::Rediscovered,
+                    "field whose target is class InputObject");
+        }
+    }
+    if (input == 0) {
+        SetItem("mouse_service_input_object", RbxOffsets::MouseServiceInputObject, State::Missing,
+                "no field of MouseService points at an InputObject");
+    }
+
+    // The secondary slot is optional: published externals name 2 slots, but a build may keep a
+    // non-pointer there. Only a pointer to another InputObject counts as verified.
+    uintptr_t second = 0;
+    const uintptr_t secondSlot = RbxOffsets::MouseServiceInputObject2;
+    if (slotPointer(secondSlot, second) && second != input &&
+        reader.ClassIs(second, "InputObject")) {
+        SetItem("mouse_service_input_object2", secondSlot, State::Verified,
+                "-> class InputObject");
+    } else {
+        uintptr_t rawValue = 0;
+        ReadQ(process, service + secondSlot, rawValue);
+        const auto fields = FindFields(process, service, 0x1000, [&](uintptr_t field) {
+            return field != input && reader.ClassIs(field, "InputObject");
+        });
+        if (!fields.empty()) {
+            SetItem("mouse_service_input_object2", fields.front().first, State::Rediscovered,
+                    "second InputObject field");
+        } else {
+            char rawHex[32]{};
+            std::snprintf(rawHex, sizeof(rawHex), "0x%llX",
+                          static_cast<unsigned long long>(rawValue));
+            SetItem("mouse_service_input_object2", secondSlot, State::Missing,
+                    std::string("reads ") + rawHex + ", not an InputObject pointer on this build");
+        }
+    }
+
+    // MousePosition offset: the cursor pair. Checked against the desktop cursor when it is over
+    // the client; otherwise its readable value is reported without claiming it is the cursor.
+    const uintptr_t positionOffset = RbxOffsets::MouseServiceMousePosition;
+    float onInput[2]{0.0f, 0.0f};
+    float onService[2]{0.0f, 0.0f};
+    const bool inputReadable =
+        input != 0 && ReadBytes(process, input + positionOffset, onInput, sizeof(onInput));
+    const bool serviceReadable =
+        ReadBytes(process, service + positionOffset, onService, sizeof(onService));
+    const auto tracks = [&](const float pair[2], float x, float y) {
+        return std::isfinite(pair[0]) && std::isfinite(pair[1]) &&
+               std::fabs(pair[0] - x) <= 4.0f && std::fabs(pair[1] - y) <= 4.0f;
+    };
+    // The client only refreshes this field while its window receives input, so the cursor can be
+    // compared with it reliably only while Roblox is the foreground window and the cursor is over
+    // the client area. Otherwise a readable cursor-like pair is reported as "compiled" (not proven)
+    // and the report says what to do to prove it.
+    const bool plausible = inputReadable && std::isfinite(onInput[0]) && std::isfinite(onInput[1]) &&
+                           onInput[0] >= -4096.0f && onInput[1] >= -4096.0f &&
+                           onInput[0] <= 32768.0f && onInput[1] <= 32768.0f;
+    if (cursorKnown && focused && inputReadable && tracks(onInput, cursorX, cursorY)) {
+        SetItem("mouse_service_mouse_position", positionOffset, State::Verified,
+                "InputObject+0x" + HexText(positionOffset) + " holds the cursor (" +
+                    PairText(onInput) + ")");
+    } else if (cursorKnown && focused) {
+        uintptr_t foundAt = 0;
+        if (FindCursorPair(process, input, cursorX, cursorY, foundAt)) {
+            SetItem("mouse_service_mouse_position", foundAt, State::Rediscovered,
+                    "unique cursor pair at InputObject+0x" + HexText(foundAt) +
+                        " (hint read " + PairText(inputReadable ? onInput : onService) + ")");
+        } else if (plausible) {
+            SetItem("mouse_service_mouse_position", positionOffset, State::Missing,
+                    "InputObject holds " + PairText(inputReadable ? onInput : onService) +
+                        ", cursor is " + PairText(cursorX, cursorY) +
+                        " - no unique pair in the InputObject matches (move the mouse over the "
+                        "viewport while Roblox is focused and rerun)");
+        } else {
+            SetItem("mouse_service_mouse_position", positionOffset, State::Missing,
+                    "InputObject does not hold a cursor-like float pair");
+        }
+    } else if (plausible) {
+        std::string why = cursorKnown ? "the Roblox window is not focused" : "cursor outside the client";
+        SetItem("mouse_service_mouse_position", positionOffset, State::Compiled,
+                why + "; InputObject reads " + PairText(onInput) +
+                    (serviceReadable ? ", MouseService reads " + PairText(onService) : "") +
+                    " - focus the game with the cursor over the viewport and rerun to prove it");
+    } else {
+        SetItem("mouse_service_mouse_position", positionOffset, State::Missing,
+                "InputObject unreadable or does not hold a cursor-like float pair");
+    }
 }
 
 // ---------------------------------------------------------------- output
@@ -1392,13 +1908,15 @@ int RunDump(int argc, char** argv) {
 
     FindCamera(process, reader, scene);
     FindPlayers(process, reader, scene);
+    FindMouseService(process, reader, scene);
     FindLocalPlayer(process, reader, scene);
-    std::printf("      camera 0x%llX subject 0x%llX (%s) players 0x%llX local 0x%llX\n",
+    std::printf("      camera 0x%llX subject 0x%llX (%s) players 0x%llX local 0x%llX mouse 0x%llX\n",
                 static_cast<unsigned long long>(scene.camera),
                 static_cast<unsigned long long>(scene.subject),
                 reader.ClassOf(scene.subject).c_str(),
                 static_cast<unsigned long long>(scene.players),
-                static_cast<unsigned long long>(scene.localPlayer));
+                static_cast<unsigned long long>(scene.localPlayer),
+                static_cast<unsigned long long>(scene.mouseService));
 
     // Static pointers and object-graph fields that were rediscovered.
     if (scene.visualSlot != 0) {
@@ -1497,16 +2015,19 @@ int RunDump(int argc, char** argv) {
             SetItem("camera_position", RbxOffsets::CameraPosition, State::Missing,
                     "no plausible vec3");
         }
+        // Camera.FieldOfView is stored in radians on the live client (0.8727 = 50 deg on
+        // version-70bb79661b974de9), so the sane range is radians, not degrees.
         float fov = 0.0f;
         if (ReadF32(process, scene.camera + RbxOffsets::CameraFieldOfView, fov) &&
-            std::isfinite(fov) && fov > 1.0f && fov < 180.0f) {
+            std::isfinite(fov) && fov > 0.1f && fov < 3.2f) {
             SetItem("camera_field_of_view", RbxOffsets::CameraFieldOfView, State::Verified,
-                    std::to_string(fov) + " deg");
+                    std::to_string(fov) + " rad (" + std::to_string(fov * 57.29578f) + " deg)");
         } else {
             SetItem("camera_field_of_view", RbxOffsets::CameraFieldOfView, State::Missing,
-                    "no plausible field of view");
+                    "no plausible field of view in radians");
         }
     }
+    VerifyAim(process, reader, scene);
 
     PrintReport();
 

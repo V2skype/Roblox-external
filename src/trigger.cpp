@@ -30,13 +30,28 @@ bool ClientSize(HWND window, float& width, float& height) {
 }  // namespace
 
 void Trigger::StandDown(const char* reason) {
+    if (m_held) Release();
     m_state = reason;
     m_targetKey = 0;
     m_targetSince = 0.0;
 }
 
+void Trigger::Release() {
+    if (!m_held) return;
+    m_held = false;  // cleared first: a rejected SendInput must not retry every tick forever
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    SendInput(1, &input, sizeof(INPUT));
+}
+
 void Trigger::Tick(Game& game, const Config& config, HWND window, bool running, double now,
                    const Friends& friends) {
+    // A press held for the release delay is closed first, even when the key or the target is gone,
+    // so the release cannot be starved by anything below.
+    const double releaseDelay = std::max(0, config.triggerReleaseMs) / 1000.0;
+    if (m_held && now - m_pressedAt >= releaseDelay) Release();
+
     if (!config.triggerEnabled) {
         StandDown("disabled");
         return;
@@ -64,7 +79,10 @@ void Trigger::Tick(Game& game, const Config& config, HWND window, bool running, 
     }
 
     const GameStatus& status = game.Status();
-    const float fovPx = std::max(config.triggerFovPx, kMinFovPx);
+    // Hitbox multiplier (Matcha's trigger_bot_hitboxmul): widens the cursor test instead of growing
+    // a part in memory, so it needs no write and cannot be reset by the engine.
+    const float fovPx =
+        std::max(config.triggerFovPx, kMinFovPx) * std::clamp(config.triggerHitboxMul, 0.25f, 8.0f);
     const float range = std::max(config.triggerRange, 1.0f);
 
     const Entity* best = nullptr;
@@ -88,6 +106,8 @@ void Trigger::Tick(Game& game, const Config& config, HWND window, bool running, 
 
         const Vec3 point = parts::PointFor(entity, config.triggerTargetPart);
         if (!parts::Finite(point)) continue;
+        // Visible Check (Matcha Trigger Bot card): same cached-occluder ray test the aimbot uses.
+        if (config.triggerVisCheck && !game.LineOfSight(point, entity)) continue;
 
         const Vec3 delta = point - status.cameraPosition;
         const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
@@ -129,15 +149,19 @@ void Trigger::Tick(Game& game, const Config& config, HWND window, bool running, 
         return;
     }
 
-    INPUT inputs[2]{};
-    inputs[0].type = INPUT_MOUSE;
-    inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    inputs[1].type = INPUT_MOUSE;
-    inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    if (SendInput(2, inputs, sizeof(INPUT)) != 2) {
+    INPUT down{};
+    down.type = INPUT_MOUSE;
+    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    if (SendInput(1, &down, sizeof(INPUT)) != 1) {
         m_state = "SendInput rejected";
         return;
     }
+
+    // With a release delay the button stays down until Release() at the top of a later tick.
+    // Without one the up goes out immediately, which is the old single-pair behaviour.
+    m_held = true;
+    m_pressedAt = now;
+    if (releaseDelay <= 0.0) Release();
 
     m_lastClick = now;
     m_hasClicked = true;

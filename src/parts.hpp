@@ -2,8 +2,10 @@
 
 #include "game.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <random>
 #include <string>
 
 // Canonical aim/trigger body-part indexing, shared by the aimbot, the triggerbot and the ESP so a
@@ -116,5 +118,33 @@ inline Vec3 PointFor(const Entity& entity, int part) {
 
 // Every point a caller should try for the "all parts" modes.
 inline std::initializer_list<int> AllPartIndices() { return {0, 1, 2, 3, 4, 5, 6}; }
+
+// Weighted part roll, the four percentages Matcha's silent panel exposes as Head / Body / Legs /
+// Arms. Returns a part index from PointFor's list: head 0, torso 1, either leg 5/6, either arm
+// 3/4. Weights are treated as relative, so they need not sum to 100; a set with no positive weight
+// falls back to the head rather than leaving the caller without a point.
+//
+// The draw is written the way Matcha's part picker (0x1400ff420) does it: one number scaled to the
+// total (`rand() / 32767.0f * total`), then a compare-and-accumulate chain, with a second roll for
+// the side of a limb. A pick past the last weight falls through to the head instead of an invalid
+// part, which is also what its last block does.
+inline int PickWeightedPart(const float weights[4]) {
+    const float total = std::max(0.0f, weights[0]) + std::max(0.0f, weights[1]) +
+                        std::max(0.0f, weights[2]) + std::max(0.0f, weights[3]);
+    if (!(total > 0.0f)) return 0;
+
+    thread_local std::mt19937 rng{std::random_device{}()};
+    const float roll = static_cast<float>(rng() % 32768u) / 32767.0f * total;
+    const bool right = (rng() & 1u) != 0;
+    float acc = std::max(0.0f, weights[0]);
+    if (acc > roll) return 0;                                      // head
+    acc += std::max(0.0f, weights[1]);
+    if (acc > roll) return 1;                                      // torso
+    acc += std::max(0.0f, weights[2]);
+    if (acc > roll) return right ? 5 : 6;                           // one leg
+    acc += std::max(0.0f, weights[3]);
+    if (acc > roll) return right ? 3 : 4;                           // one arm
+    return 0;
+}
 
 }  // namespace parts

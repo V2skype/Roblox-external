@@ -1,6 +1,6 @@
 #pragma once
 
-// C ABI for illuminati_core (Rust, staticlib). The overlay links this directly, so there is no
+// C ABI for mocha_core (Rust, staticlib). The overlay links this directly, so there is no
 // separate process, IPC or DLL to keep in sync with the exe.
 //
 // Conventions:
@@ -103,7 +103,7 @@ int ill_theme_accent_soft(const IllTheme* theme);
 // tokens instead of repeating channel maths next to hardcoded offsets.
 int ill_theme_mix_rgb(int from, int to, float amount);
 int ill_theme_lighten_rgb(int rgb, float amount);
-// Preset files: "# illuminati theme v1" then one `key=0xRRGGBB` per token. Save creates the file
+// Preset files: "# mocha theme v1" then one `key=0xRRGGBB` per token. Save creates the file
 // and its directory; load keeps the current value of any token the file does not mention.
 int ill_theme_save(const IllTheme* theme, const char* path);
 // Tokens read, or -1 when the file is missing, unreadable or carries no usable token.

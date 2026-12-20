@@ -27,8 +27,8 @@ misleading. Comparison is by meaning.
 
 | Matcha feature | Keys | What it needs |
 |---|---|---|
-| Crosshair styles | `crosshair_style`, `crosshair_segments`, `crosshair_rotation_speed`, `crosshair_length`, `crosshair_dot`, `crosshair_dot_color`, `crosshair_dot_radius`, `crosshair_outline_color`, `crosshair_outline_thickness`, `crosshair_follow_target` | overlay only, no game memory |
-| Aim FOV ring styling | `fov_filled`, `fov_glow`, `silent_fov_on`, `silent_fov_glow`, `silent_fov_color` | overlay only |
+| ~~Crosshair styles~~ | `crosshair_style`, `crosshair_segments`, `crosshair_rotation_speed`, `crosshair_length`, `crosshair_dot`, `crosshair_dot_color`, `crosshair_dot_radius`, `crosshair_outline_color`, `crosshair_outline_thickness`, `crosshair_follow_target` | **done** — styles 0–3, dot/outline styling and follow-target in `crosshair.cpp`; see `PORTED_FEATURES.md` §6. `crosshair_length` is the existing `crosshair_size`. |
+| ~~Aim FOV ring styling~~ | `fov_filled`, `fov_glow`, `silent_fov_on`, `silent_fov_glow`, `silent_fov_color` | **done** — filled/glow/colour and a separate silent ring whose radius is also the silent gate; `PORTED_FEATURES.md` §3 |
 | Desync (character position mismatch) | `desynctype`, `desyncwaittime`, `reset_on_desync_off` | local character CFrame write; needs the character's CFrame field measured |
 | Freecam | `freecam`, `freecamkey`, `freecam_speed`, `freecamtype` | camera CFrame write (offsets `CameraRotation`/`CameraPosition` exist) |
 | Third person | `thirdperson` | camera offset write |
@@ -38,9 +38,9 @@ misleading. Comparison is by meaning.
 | Target strafe | `target_strafe`, `targetstrafekey`, `targetstrafedistance` | strafe around target: move direction write (`HumanoidMoveDirection` exists) |
 | Target HUD | `targethud` | overlay + entity read, already available |
 | Server position / resolver | `show_server_position`, `resolver`, `ragetype`, `raycastragebot`, `enable_raycast`, `raycast_update`, `sensitivity` | server-side replication data, not mapped |
-| Silent extras | `silent_hitpart_chance` (4 weights), `silent_prediction`, `silent_prediction_x/y`, `silent_smoothing` | aim-point maths only, once the write target exists |
-| Trigger extras | `trigger_bot_hitboxmul`, `triggerbot_release_delay_ms` | overlay logic |
-| Aimbot wallcheck | `aimbot_wallcheck` | vis check exists for ESP; not wired to aim |
+| ~~Silent extras~~ | `silent_hitpart_chance` (4 weights), `silent_prediction`, `silent_prediction_x/y`, `silent_smoothing` | **mostly done** — per-axis silent prediction and the four part weights land on our own aim point (`PORTED_FEATURES.md` §1–2). `silent_smoothing` has no separate equivalent; the silent methods write a final point rather than a curve. |
+| ~~Trigger extras~~ | `trigger_bot_hitboxmul`, `triggerbot_release_delay_ms` | **done** — radius multiplier and a held press with a guaranteed release; `PORTED_FEATURES.md` §5 |
+| ~~Aimbot wallcheck~~ | `aimbot_wallcheck` | **done** — `aim_vis_check` skips targets whose aim point is blocked from the camera eye by a cached world part; `Game::LineOfSight` uses the same occluder cache and ray test as the ESP visibility colour; see `PORTED_FEATURES.md` "Round 5" |
 
 The one that matters for "as good as Matcha" is the silent-aim write target. Everything above is
 either overlay work or a field this build has not been measured for; none of it is blocked by

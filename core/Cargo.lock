@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "illuminati_core"
+name = "mocha_core"
 version = "0.1.0"

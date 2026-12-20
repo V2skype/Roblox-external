@@ -52,6 +52,13 @@ public:
     void Tick(Game& game, const Config& config, double now, float cursorX, float cursorY,
               float width, float height, bool cursorValid);
 
+    // Records a hit that the silent aim path observed on its pinned target. Silent aim fires off
+    // the camera axis, so the camera-ray attribution in Tick cannot see these shots; the silent
+    // path reports the health drop here instead, and the event flows into the same queue for the
+    // hit marker while the sounds honour hitsoundEnabled / killsoundEnabled with the 50 ms
+    // debounce the reference silent loop uses.
+    void NoteSilentHit(const Config& config, const HitEvent& event);
+
     // Removes the oldest queued event. Returns false when the queue is empty.
     bool PopEvent(HitEvent& out);
 
@@ -96,6 +103,7 @@ private:
     float m_killWaveVolume = -1.0f;
 
     double m_lastFireTime = -1.0e9;
+    DWORD m_lastSilentSound = 0;  // GetTickCount of the last silent-aim hit sound, 50 ms debounce
     bool m_wasHeld = false;
     uintptr_t m_fireModel = 0;  // model the crosshair was on when the current burst started
     DWORD m_savedDeviceVolume = 0;

@@ -1,6 +1,7 @@
 #include "waypoints.hpp"
 
-#include "illuminati_core.h"
+#include "mocha_core.h"
+#include "offsets_roblox.hpp"
 #include "imgui.h"
 
 #include <windows.h>
@@ -32,6 +33,91 @@ std::filesystem::path FilePath() {
 
 bool Finite(const Vec3& value) {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+// Same look as the Matcha widgets in app.cpp (filled square toggle, value-right slider), rebuilt
+// here from the shared ImGui theme colours so this card matches the rest of the menu.
+ImU32 MixPacked(ImU32 from, ImU32 to, float amount) {
+    const auto channel = [&](int shift) {
+        const float a = static_cast<float>((from >> shift) & 0xFF);
+        const float b = static_cast<float>((to >> shift) & 0xFF);
+        return static_cast<ImU32>(std::clamp(a + (b - a) * amount, 0.0f, 255.0f) + 0.5f);
+    };
+    return IM_COL32(channel(IM_COL32_R_SHIFT), channel(IM_COL32_G_SHIFT),
+                    channel(IM_COL32_B_SHIFT), channel(IM_COL32_A_SHIFT));
+}
+
+bool MatchaToggle(const char* label, bool* value) {
+    ImGui::PushID(label);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float w = std::max(ImGui::GetContentRegionAvail().x, 40.0f);
+    const float height = 24.0f;
+    const bool pressed = ImGui::InvisibleButton("##row", ImVec2(w, height));
+    if (pressed) *value = !*value;
+    if (ImGui::IsItemHovered()) {
+        draw->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + height), IM_COL32(255, 255, 255, 12), 5.0f);
+    }
+    const float box = 18.0f;
+    const ImVec2 boxMin(pos.x, pos.y + (height - box) * 0.5f);
+    const ImVec2 boxMax(boxMin.x + box, boxMin.y + box);
+    const ImU32 accent = ImGui::GetColorU32(style.Colors[ImGuiCol_SliderGrab]);
+    const ImU32 background = ImGui::GetColorU32(style.Colors[ImGuiCol_WindowBg]);
+    const ImU32 fill = *value ? MixPacked(accent, background, 0.62f)
+                              : ImGui::GetColorU32(style.Colors[ImGuiCol_FrameBg]);
+    draw->AddRectFilled(boxMin, boxMax, fill, 5.0f);
+    draw->AddRect(boxMin, boxMax,
+                  *value ? accent : ImGui::GetColorU32(style.Colors[ImGuiCol_Border]), 5.0f, 0, 1.0f);
+    draw->AddText(ImVec2(boxMax.x + 10.0f, pos.y + (height - ImGui::GetTextLineHeight()) * 0.5f),
+                  ImGui::GetColorU32(*value ? style.Colors[ImGuiCol_Text]
+                                            : style.Colors[ImGuiCol_TextDisabled]),
+                  label);
+    ImGui::PopID();
+    return pressed;
+}
+
+bool MatchaSlider(const char* label, float* value, float low, float high, const char* fmt) {
+    ImGui::PushID(label);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float rowHeight = 32.0f;
+    const bool pressed = ImGui::InvisibleButton("##slider", ImVec2(width, rowHeight));
+    const bool active = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered();
+    bool changed = false;
+    if ((pressed || active) && width > 1.0f) {
+        const float t = std::clamp((ImGui::GetIO().MousePos.x - pos.x) / width, 0.0f, 1.0f);
+        const float next = low + t * (high - low);
+        if (next != *value) {
+            *value = next;
+            changed = true;
+        }
+    }
+    char text[64];
+    std::snprintf(text, sizeof(text), fmt, *value);
+    const ImVec2 valueSize = ImGui::CalcTextSize(text);
+    draw->AddText(pos, ImGui::GetColorU32(style.Colors[ImGuiCol_TextDisabled]), label);
+    draw->AddText(ImVec2(pos.x + width - valueSize.x, pos.y),
+                  ImGui::GetColorU32(style.Colors[ImGuiCol_Text]), text);
+    const float trackY = pos.y + 22.0f;
+    const float trackHeight = 4.0f;
+    float t = high > low ? (*value - low) / (high - low) : 0.0f;
+    t = std::clamp(t, 0.0f, 1.0f);
+    const float handleX = pos.x + width * t;
+    draw->AddRectFilled(ImVec2(pos.x, trackY), ImVec2(pos.x + width, trackY + trackHeight),
+                        ImGui::GetColorU32(style.Colors[ImGuiCol_FrameBg]), trackHeight * 0.5f);
+    const ImU32 fillColor = ImGui::GetColorU32(style.Colors[hovered || active ? ImGuiCol_SliderGrabActive
+                                                                               : ImGuiCol_SliderGrab]);
+    draw->AddRectFilled(ImVec2(pos.x, trackY), ImVec2(handleX, trackY + trackHeight), fillColor,
+                        trackHeight * 0.5f);
+    draw->AddRectFilled(ImVec2(handleX - 2.0f, trackY - 5.0f),
+                        ImVec2(handleX + 2.0f, trackY + trackHeight + 5.0f),
+                        IM_COL32(0xF2, 0xF0, 0xF5, 255), 2.0f);
+    ImGui::PopID();
+    return changed;
 }
 
 }  // namespace
@@ -135,39 +221,137 @@ void Waypoints::Draw(ImDrawList* draw, const Game& game, float width, float heig
     }
 }
 
-void Waypoints::DrawList(const Game& game, bool& changed) {
-    changed = false;
+void Waypoints::RequestGoto(const Game& game, const Config& config, const Vec3& target, double now) {
+    const GameStatus& status = game.Status();
+    if (status.primitive == 0) return;
+    if (!Finite(target)) return;
+    if (config.waypointTween) {
+        Vec3 from{};
+        bool haveFrom = false;
+        for (const Entity& entity : game.Entities()) {
+            if (entity.isLocal && Finite(entity.center)) {
+                from = entity.center;
+                haveFrom = true;
+                break;
+            }
+        }
+        if (!haveFrom) return;
+        const Vec3 delta = target - from;
+        const float distance = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+        const float speed = std::clamp(config.waypointTweenSpeed, 1.0f, 5000.0f);
+        if (!(distance > 0.05f) || !std::isfinite(distance)) return;
+        m_tweenActive = true;
+        m_tweenFrom = from;
+        m_tweenTo = target;
+        m_tweenStart = now;
+        m_tweenSpeed = speed;
+        m_tweenDuration = static_cast<double>(distance / speed);
+        return;
+    }
+    // Direct goto: one root translation write, validated and tagged as an explicit user action.
+    game.WriteTagged(Game::WriteTag::Other, status.primitive + RbxOffsets::PrimitivePosition,
+                     &target, sizeof(target));
+}
 
-    ImGui::SetNextItemWidth(180.0f);
-    ImGui::InputTextWithHint("##wp_name", "name", m_newName, sizeof(m_newName));
+void Waypoints::Tick(const Game& game, const Config& config, double now, bool writesAllowed) {
+    if (!m_tweenActive) return;
+    if (!writesAllowed || !config.waypointTween) {
+        m_tweenActive = false;
+        return;
+    }
+    const GameStatus& status = game.Status();
+    if (status.primitive == 0) {
+        m_tweenActive = false;
+        return;
+    }
+    double t = m_tweenDuration > 1.0e-6 ? (now - m_tweenStart) / m_tweenDuration : 1.0;
+    t = std::clamp(t, 0.0, 1.0);
+    Vec3 position{m_tweenFrom.x + (m_tweenTo.x - m_tweenFrom.x) * static_cast<float>(t),
+                  m_tweenFrom.y + (m_tweenTo.y - m_tweenFrom.y) * static_cast<float>(t),
+                  m_tweenFrom.z + (m_tweenTo.z - m_tweenFrom.z) * static_cast<float>(t)};
+    if (!Finite(position)) {
+        m_tweenActive = false;
+        return;
+    }
+    game.WriteTagged(Game::WriteTag::Other, status.primitive + RbxOffsets::PrimitivePosition,
+                     &position, sizeof(position));
+    if (t >= 1.0) m_tweenActive = false;
+}
+
+// Reference Waypoint card: All pill + "+", Name field, Create, Search, "Waypoints / Sort: Oldest"
+// list, Remove / Goto, Tween goto / Tween speed, Visualize waypoint.
+void Waypoints::DrawList(const Game& game, Config& config, bool& changed) {
+    changed = false;
+    ImGui::PushID("##waypoints");
+
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.48f, 0.16f, 0.52f, 1.0f));
+    if (ImGui::SmallButton("All")) {
+        m_selected = -1;
+    }
+    ImGui::PopStyleColor();
     ImGui::SameLine();
-    if (ImGui::Button("Add here")) {
+    if (ImGui::SmallButton("+")) {
+        m_newName[0] = '\0';
+    }
+
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##wp_name", "Name", m_newName, sizeof(m_newName));
+    if (ImGui::Button("Create", ImVec2(-1.0f, 0.0f))) {
         AddFromLocal(game, m_newName);
         changed = true;
     }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##wp_search", "Search...", m_search, sizeof(m_search));
 
-    if (m_points.empty()) {
-        ImGui::TextColored(ImVec4(0.55f, 0.55f, 0.60f, 1.0f), "no waypoints saved");
-    }
+    ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "Waypoints");
+    const ImVec2 sortSize = ImGui::CalcTextSize("Sort: Oldest");
+    ImGui::SameLine(std::max(ImGui::GetContentRegionAvail().x - sortSize.x + ImGui::GetCursorPosX(),
+                             0.0f));
+    ImGui::TextDisabled("Sort: Oldest");
 
-    std::size_t removeIndex = m_points.size();
+    std::string filter = m_search;
+    std::transform(filter.begin(), filter.end(), filter.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    ImGui::BeginChild("##wp_list", ImVec2(0.0f, 150.0f), ImGuiChildFlags_Borders);
+    int shown = 0;
     for (std::size_t index = 0; index < m_points.size(); ++index) {
+        if (!filter.empty()) {
+            std::string lower = m_points[index].name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (lower.find(filter) == std::string::npos) continue;
+        }
+        ++shown;
         ImGui::PushID(static_cast<int>(index));
-        ImGui::Text("%s", m_points[index].name.c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("x")) removeIndex = index;
+        if (ImGui::Selectable(m_points[index].name.c_str(), m_selected == static_cast<int>(index))) {
+            m_selected = static_cast<int>(index);
+        }
         ImGui::PopID();
     }
-    if (removeIndex < m_points.size()) {
-        Remove(removeIndex);
+    if (shown == 0) {
+        ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], "No saved waypoints");
+    }
+    ImGui::EndChild();
+
+    ImGui::BeginDisabled(m_selected < 0 || m_selected >= static_cast<int>(m_points.size()));
+    if (ImGui::Button("Remove", ImVec2(120.0f, 0.0f))) {
+        Remove(static_cast<std::size_t>(m_selected));
+        m_selected = -1;
         changed = true;
     }
-
-    if (!m_points.empty()) {
-        ImGui::Separator();
-        if (ImGui::Button("Clear waypoints")) {
-            Clear();
-            changed = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Goto", ImVec2(120.0f, 0.0f))) {
+        const std::vector<Point>& points = m_points;
+        if (m_selected >= 0 && m_selected < static_cast<int>(points.size())) {
+            RequestGoto(game, config, points[static_cast<std::size_t>(m_selected)].position,
+                        static_cast<double>(GetTickCount64()) * 0.001);
         }
     }
+    ImGui::EndDisabled();
+
+    changed |= MatchaToggle("Tween goto", &config.waypointTween);
+    changed |= MatchaSlider("Tween speed", &config.waypointTweenSpeed, 1.0f, 5000.0f, "%.2f");
+    changed |= MatchaToggle("Visualize waypoint", &config.waypointVisualize);
+    ImGui::PopID();
 }

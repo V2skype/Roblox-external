@@ -271,8 +271,8 @@ std::wstring Figure::DefaultPath() {
 
 std::wstring Figure::SealPath() {
     const std::wstring directory = ExeDirectory();
-    const wchar_t* const candidates[] = {L"assets\\emblem_mark.png", L"assets\\emblem.png",
-                                         L"assets\\logo.png", L"emblem_mark.png"};
+    const wchar_t* const candidates[] = {L"assets\\mocha_mark.png", L"assets\\mocha.png",
+                                         L"mocha_mark.png"};
     for (const wchar_t* candidate : candidates) {
         const std::wstring path = directory + candidate;
         if (FileExists(path)) return path;

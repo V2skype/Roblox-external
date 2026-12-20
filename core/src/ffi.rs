@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn friends_add_save_load_through_the_abi() {
-        let dir = std::env::temp_dir().join("illuminati_core_friends_test");
+        let dir = std::env::temp_dir().join("mocha_core_friends_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("friends.ini");
         let path_c = CString::new(path.to_str().unwrap()).unwrap();
@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn waypoints_save_load_and_coordinates_through_the_abi() {
-        let dir = std::env::temp_dir().join("illuminati_core_waypoints_test");
+        let dir = std::env::temp_dir().join("mocha_core_waypoints_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("waypoints.ini");
         let path_c = CString::new(path.to_str().unwrap()).unwrap();
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn save_then_load_preserves_pairs() {
-        let dir = std::env::temp_dir().join("illuminati_core_ffi_test");
+        let dir = std::env::temp_dir().join("mocha_core_ffi_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("round_trip.ini");
         let path_c = CString::new(path.to_str().unwrap()).unwrap();

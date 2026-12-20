@@ -13,7 +13,9 @@
 //
 // Each tick it projects one body part of every eligible entity through the engine view matrix and
 // asks whether that point lands inside `triggerFovPx` of the cursor. A target that stays there for
-// `triggerDelayMs` gets one left-click pair; `triggerCooldownMs` spaces clicks apart.
+// `triggerDelayMs` gets one left-click pair; `triggerCooldownMs` spaces clicks apart. With a
+// `triggerReleaseMs` the pair becomes a down, a hold and an up, and the button is released on
+// stand-down as well as on the timer.
 //
 // Only the view matrix is used for aiming, because this build cannot read the camera CFrame
 // (Camera.Position/Rotation are 0x0 in the dump), so a camera-relative ray test is not
@@ -31,8 +33,11 @@ public:
     const char* StateName() const { return m_state.c_str(); }
 
 private:
-    // Loses the current target and restarts the pre-click delay on the next one.
+    // Loses the current target and restarts the pre-click delay on the next one. Always releases a
+    // held button, so no path can leave the left mouse down.
     void StandDown(const char* reason);
+    // Sends the left-up for a press that is still held. Safe to call when nothing is held.
+    void Release();
 
     std::string m_state = "disabled";
 
@@ -44,4 +49,8 @@ private:
 
     double m_lastClick = -1.0e9;
     bool m_hasClicked = false;
+
+    // Press held for trigger_release_ms: down at m_pressedAt, up once that window has passed.
+    bool m_held = false;
+    double m_pressedAt = 0.0;
 };

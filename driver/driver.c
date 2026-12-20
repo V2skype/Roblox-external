@@ -1,6 +1,6 @@
-// ILLUMINATI kernel memory driver (WDM, non-PnP).
+// MOCHA kernel memory driver (WDM, non-PnP).
 //
-// Device:  \Device\Illuminati, user-mode path \\.\Illuminati.
+// Device:  \Device\Mocha, user-mode path \\.\Mocha.
 // IOCTLs:  ping / read / write / base, all METHOD_BUFFERED, layout in proto.h.
 //
 // What it is for: the overlay runs with a process handle in user mode. When the client refuses
@@ -360,7 +360,7 @@ static NTSTATUS IllumiDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 static VOID IllumiUnload(PDRIVER_OBJECT DriverObject)
 {
     UNICODE_STRING symbolicLink;
-    RtlInitUnicodeString(&symbolicLink, L"\\DosDevices\\Illuminati");
+    RtlInitUnicodeString(&symbolicLink, L"\\DosDevices\\Mocha");
     IoDeleteSymbolicLink(&symbolicLink);
 
     if (DriverObject->DeviceObject != NULL) {
@@ -378,7 +378,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     PAGED_CODE();
 
     UNICODE_STRING deviceName;
-    RtlInitUnicodeString(&deviceName, L"\\Device\\Illuminati");
+    RtlInitUnicodeString(&deviceName, L"\\Device\\Mocha");
 
     PDEVICE_OBJECT device = NULL;
     // FILE_DEVICE_SECURE_OPEN makes the I/O manager apply the device security descriptor to every
@@ -391,7 +391,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     }
 
     UNICODE_STRING symbolicLink;
-    RtlInitUnicodeString(&symbolicLink, L"\\DosDevices\\Illuminati");
+    RtlInitUnicodeString(&symbolicLink, L"\\DosDevices\\Mocha");
     status = IoCreateSymbolicLink(&symbolicLink, &deviceName);
     if (!NT_SUCCESS(status)) {
         IoDeleteDevice(device);
@@ -409,7 +409,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     DriverObject->DriverUnload = IllumiUnload;
 
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
-               "Illuminati: driver loaded (protocol %lu, caps 0x%lx, max transfer %lu)\n",
+               "Mocha: driver loaded (protocol %lu, caps 0x%lx, max transfer %lu)\n",
                (ULONG)ILL_PROTOCOL_VERSION, (ULONG)ILL_CAPABILITIES, (ULONG)ILL_MAX_TRANSFER);
     return STATUS_SUCCESS;
 }

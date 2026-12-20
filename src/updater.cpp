@@ -20,7 +20,7 @@ constexpr const char* kVersion = "1.0.0";
 constexpr const char* kRepoOwner = "V2skype";
 constexpr const char* kRepoName = "Roblox-external";
 constexpr const char* kReleasesPage = "https://github.com/V2skype/Roblox-external/releases";
-constexpr const char* kUserAgent = "ILLUMINATI-Updater/1.0";
+constexpr const char* kUserAgent = "Mocha-Updater/1.0";
 
 std::wstring Widen(const std::string& text) {
     if (text.empty()) return {};
@@ -399,7 +399,7 @@ void Updater::Install() {
     SetState(State::Downloading, "downloading " + status.assetName);
     m_progress.store(0.0f);
 
-    const std::wstring staged = TempPath(L"illuminati_update_new.exe");
+    const std::wstring staged = TempPath(L"mocha_update_new.exe");
     if (staged.empty()) {
         SetState(State::Failed, "no temp path");
         return;
@@ -461,7 +461,7 @@ void Updater::Install() {
         SetState(State::Failed, "cannot locate the running exe");
         return;
     }
-    const std::wstring script = TempPath(L"illuminati_update.cmd");
+    const std::wstring script = TempPath(L"mocha_update.cmd");
     const DWORD pid = GetCurrentProcessId();
 
     std::wstring body;

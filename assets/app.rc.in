@@ -1,0 +1,2 @@
+// Mocha window/executable icon. CMake configures this so the icon path is absolute.
+1 ICON "@MOCHA_ICON_PATH@"

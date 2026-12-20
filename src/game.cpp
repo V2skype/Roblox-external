@@ -3,6 +3,7 @@
 #include "kernel.hpp"
 #include "live_offsets.hpp"
 #include "offsets_roblox.hpp"
+#include "syscall.hpp"
 
 #include <windows.h>
 
@@ -246,6 +247,29 @@ void Game::Refresh() {
 
     m_status.dataModel = dataModel;
     ReadInstanceName(dataModel, m_status.dataModelName);
+    // Place identity from the DataModel (Skid-Hub dump 0.751.0.7511594). Only trusted when the
+    // object's class descriptor says DataModel and both ids are positive; a wrong offset lands on
+    // other fields and fails that check instead of showing a made-up place id.
+    {
+        std::string dataModelClass;
+        int64_t gameId = 0;
+        int64_t placeId = 0;
+        int64_t creatorId = 0;
+        int32_t placeVersion = 0;
+        if (ReadClassName(dataModel, dataModelClass) && dataModelClass == "DataModel" &&
+            Read(dataModel + RbxOffsets::DataModelGameId, gameId) &&
+            Read(dataModel + RbxOffsets::DataModelPlaceId, placeId) &&
+            Read(dataModel + RbxOffsets::DataModelCreatorId, creatorId) &&
+            Read(dataModel + RbxOffsets::DataModelPlaceVersion, placeVersion) &&
+            gameId > 0 && placeId > 0 && creatorId >= 0 && placeVersion >= 0 &&
+            placeId < 9000000000000000LL && gameId < 9000000000000000LL) {
+            m_status.gameId = gameId;
+            m_status.placeId = placeId;
+            m_status.creatorId = creatorId;
+            m_status.placeVersion = placeVersion;
+            m_status.placeKnown = true;
+        }
+    }
     m_status.workspace = [&] {
         uintptr_t value = 0;
         Read(dataModel + RbxOffsets::DataModelWorkspace, value);
@@ -366,6 +390,30 @@ bool Game::TryDataModel(uintptr_t holder, uintptr_t& dataModel, std::string& wor
     ReadInstanceName(workspace, workspaceName);
     dataModel = candidate;
     return true;
+}
+
+void Game::ForceRescan() {
+    // Everything cached about the client is thrown away: the next Refresh() re-walks the chain,
+    // the next TickEntities() rebuilds the entity list, the next TickOccluders() rebuilds the
+    // visibility geometry and the next RefreshCharacter() re-reads class names and the subject.
+    m_entities.clear();
+    m_entitiesFromPlayers = false;
+    m_scanActive = false;
+    m_scanPhase = 0;
+    m_lastScanFinish = -1.0;
+    m_lastCharacterSlow = -1.0;
+    m_lastOccluderFinish = -1.0;
+    m_occluderScanActive = false;
+    m_scanOccluders.clear();
+    m_occluderPrimitives.clear();
+    m_occluders.clear();
+    m_occluderGrid.clear();
+    m_occluderAlways.clear();
+    m_occludersReady = false;
+    m_rootHumanoid = 0;
+    m_rootPart = 0;
+    m_unresolvedSince = -1.0;
+    m_status = GameStatus{};
 }
 
 bool Game::RefreshCharacter() {
@@ -600,6 +648,31 @@ bool Game::WorldToScreen(const Vec3& world, float width, float height, float& sc
     return true;
 }
 
+bool Game::ViewportSize(float& width, float& height) const {
+    auto plausible = [](float w, float h) {
+        return std::isfinite(w) && std::isfinite(h) && w >= 64.0f && h >= 64.0f && w <= 8192.0f &&
+               h <= 8192.0f;
+    };
+    float dims[4]{};
+    if (m_visual != 0 &&
+        ReadBytes(m_visual + RbxOffsets::VisualEngineDimensions, dims, sizeof(dims)) &&
+        plausible(dims[0], dims[1])) {
+        width = dims[0];
+        height = dims[1];
+        return true;
+    }
+    float cameraDims[2]{};
+    if (m_status.camera != 0 &&
+        ReadBytes(m_status.camera + RbxOffsets::CameraViewportSize, cameraDims,
+                  sizeof(cameraDims)) &&
+        plausible(cameraDims[0], cameraDims[1])) {
+        width = cameraDims[0];
+        height = cameraDims[1];
+        return true;
+    }
+    return false;
+}
+
 bool Game::ReadMoveDirection(uintptr_t humanoid) {
     m_status.moveDirection = Vec3{};
     m_status.moveDirectionLive = false;
@@ -792,6 +865,67 @@ bool Game::ReadClassName(uintptr_t instance, std::string& name) const {
     return ReadStdString(nameObject, name);
 }
 
+bool Game::PrimitivePartName(uintptr_t primitive, std::string& name) const {
+    uintptr_t owner = 0;
+    if (primitive == 0 || !Read(primitive + RbxOffsets::PrimitiveOwner, owner)) return false;
+    if (owner == 0 || !Canonical(owner)) return false;
+    return ReadInstanceName(owner, name);
+}
+
+uintptr_t Game::CameraBasisPrimitive(std::string* note) const {
+    auto fail = [&](const std::string& why) -> uintptr_t {
+        if (note != nullptr) *note = why;
+        return 0;
+    };
+    // The live camera, re-read from the Workspace when possible so a respawn cannot leave a
+    // cached address in play; the status snapshot is only the fallback.
+    uintptr_t camera = m_status.camera;
+    if (m_status.workspace != 0 && Canonical(m_status.workspace)) {
+        uintptr_t live = 0;
+        if (Read(m_status.workspace + RbxOffsets::WorkspaceCurrentCamera, live) && Canonical(live))
+            camera = live;
+    }
+    if (camera == 0 || !Canonical(camera)) return fail("camera not resolved");
+
+    std::vector<uintptr_t> children;
+    if (!ReadChildren(camera, children))
+        return fail("camera child list unreadable or empty");
+
+    // Bounded child listing for the note: a camera that has no Part child is the whole reason
+    // this lookup exists, and the diagnostics showing what it does have is what turns the next
+    // live run into an answer instead of another guess.
+    std::string listing;
+    int listed = 0;
+    bool sawPart = false;
+    const char* partProblem = nullptr;
+    for (const uintptr_t child : children) {
+        if (child == 0 || !Canonical(child)) continue;
+        std::string name;
+        const bool haveName = ReadInstanceName(child, name);
+        if (listed < 8) {
+            if (!listing.empty()) listing += ", ";
+            listing += haveName ? name : "?";
+            ++listed;
+        }
+        if (!haveName || name != "Part") continue;
+        sawPart = true;
+        uintptr_t primitive = 0;
+        if (!Read(child + RbxOffsets::BasePartPrimitive, primitive) || !Canonical(primitive)) {
+            partProblem = "camera child \"Part\" has no readable BasePart.Primitive";
+            continue;
+        }
+        if (!PrimitiveIsLive(primitive)) {
+            partProblem = "camera child \"Part\" Primitive does not point back at that part";
+            continue;
+        }
+        if (note != nullptr) note->clear();
+        return primitive;
+    }
+    if (sawPart) return fail(partProblem);
+    return fail("camera has no child named \"Part\"" +
+                (listing.empty() ? std::string() : " (children: " + listing + ")"));
+}
+
 bool Game::ReadInstanceName(uintptr_t instance, std::string& name) const {
     uintptr_t container = 0;
     if (Read(instance + RbxOffsets::InstanceNameContainer, container) && Canonical(container)) {
@@ -946,6 +1080,13 @@ bool Game::BuildPlayersEntities() {
             ReadInstanceName(part, bone.name);
             bone.primitive = primitive;
             bone.position = position;
+            bone.size = Vec3{size.x * 0.5f, size.y * 0.5f, size.z * 0.5f};
+            bone.boxValid = size.x > 0.0f && size.y > 0.0f && size.z > 0.0f;
+            float boneRotation[9]{};
+            if (ReadBytes(primitive + RbxOffsets::PrimitiveRotation, boneRotation, sizeof(boneRotation)) &&
+                IsRotation(boneRotation)) {
+                std::memcpy(bone.rotation, boneRotation, sizeof(boneRotation));
+            }
             bones.push_back(std::move(bone));
 
             // Character bounds only. A hat, a held tool or a stray part whose Primitive read is
@@ -1004,6 +1145,34 @@ bool Game::BuildPlayersEntities() {
             entity.teamKnown = true;
         }
 
+        // Equipped tool: a Tool child of the character model (direct, or one level down inside a
+        // Model/Folder), same search as Game::LocalToolName. Bounded to the model's children that
+        // were already read for the bone pass.
+        for (const uintptr_t part : parts) {
+            std::string partClass;
+            if (ReadClassName(part, partClass) && partClass == "Tool") {
+                ReadInstanceName(part, entity.tool);
+                if (!entity.tool.empty()) break;
+            }
+        }
+        if (entity.tool.empty()) {
+            for (const uintptr_t part : parts) {
+                std::string partClass;
+                if (!ReadClassName(part, partClass)) continue;
+                if (partClass != "Model" && partClass != "Folder" && partClass != "Backpack") continue;
+                std::vector<uintptr_t> nested;
+                if (!ReadChildren(part, nested)) continue;
+                for (const uintptr_t child : nested) {
+                    std::string childClass;
+                    if (ReadClassName(child, childClass) && childClass == "Tool") {
+                        ReadInstanceName(child, entity.tool);
+                        if (!entity.tool.empty()) break;
+                    }
+                }
+                if (!entity.tool.empty()) break;
+            }
+        }
+
         ReadInstanceName(player, entity.name);
         if (entity.name.empty()) ReadInstanceName(character, entity.name);
         if (entity.name.empty()) entity.name = "?";
@@ -1027,16 +1196,25 @@ bool Game::BuildPlayersEntities() {
     // this build/game; leave the primitive scanner in charge.
     if (!sawPlayerClass) return false;
 
-    // A pass that yields no characters while the previous pass had some is a transient read
-    // failure (or a one-frame name/layout glitch), not an empty server: the local player is
-    // always present. Replacing the list here would blank every box for a full scan interval,
-    // which is the "ESP gone for a second, then back" report. Hold the last list instead.
-    if (built.empty() && !m_entities.empty()) {
-        m_scanNote = "players: empty pass, holding last list";
-        return true;
+    // An empty build only keeps the Players path in charge when the previously published list
+    // also came from it (a transient read failure, or a one-frame name/layout glitch; the local
+    // player is always present, so an empty pass is never an empty server). With no Players
+    // list to hold, report failure so TickEntities starts the world scan: games whose character
+    // models are not direct Humanoid+HumanoidRootPart children under Player used to validate
+    // sawPlayerClass, publish an empty list and never fall back, leaving the ESP permanently
+    // blank.
+    if (built.empty()) {
+        if (m_entitiesFromPlayers && !m_entities.empty()) {
+            m_scanNote = "players: empty pass, holding last list";
+            return true;
+        }
+        m_scanNote = "players: no characters, world scan fallback";
+        m_entitiesFromPlayers = false;
+        return false;
     }
 
     m_entities = std::move(built);
+    m_entitiesFromPlayers = true;
     m_scanPrimitives.clear();
     m_scanModels.clear();
     m_scanActive = false;
@@ -1047,11 +1225,12 @@ bool Game::BuildPlayersEntities() {
     return true;
 }
 
-void Game::SetScanDemand(bool entities, bool bones, bool visibility) {
+void Game::SetScanDemand(bool entities, bool bones, bool visibility, bool partBoxes) {
     const bool visibilityCameBack = visibility && !m_demandVisibility;
     m_demandEntities = entities;
     m_demandBones = bones;
     m_demandVisibility = visibility;
+    m_demandPartBoxes = partBoxes;
 
     // The occluder list is geometry, not state: after a long gap the map may have changed, so a
     // rebuild is forced rather than trusting a list that could be minutes old.
@@ -1078,6 +1257,7 @@ void Game::TickEntities(int maxPrimitives, double now) {
         // Nothing reads the entity list right now. Drop it so no consumer can act on stale data,
         // and force a fresh scan the moment a feature asks for it again.
         if (!m_entities.empty()) m_entities.clear();
+        m_entitiesFromPlayers = false;
         m_scanActive = false;
         m_scanPhase = 0;
         m_lastScanFinish = -1.0;
@@ -1106,6 +1286,7 @@ void Game::TickEntities(int maxPrimitives, double now) {
         }
         m_unresolvedSince = -1.0;
         m_entities.clear();
+        m_entitiesFromPlayers = false;
         m_scanActive = false;
         m_status.scanRunning = false;
         m_status.entityNote = "no DataModel";
@@ -1136,6 +1317,7 @@ void Game::TickEntities(int maxPrimitives, double now) {
             if (ScanModels(48)) {
                 // Publish the completed scan in one step. The old list stayed live until now.
                 m_entities = std::move(m_scanEntities);
+                m_entitiesFromPlayers = false;
                 m_scanActive = false;
                 m_lastScanFinish = now;
             }
@@ -1392,6 +1574,14 @@ void Game::RefreshEntityPositions() {
             if (ReadVec3(bone.primitive + RbxOffsets::PrimitivePosition, bonePosition) &&
                 PlausiblePoint(bonePosition)) {
                 bone.position = bonePosition;
+            }
+            if (bone.boxValid && m_demandPartBoxes) {
+                float boneRotation[9]{};
+                if (ReadBytes(bone.primitive + RbxOffsets::PrimitiveRotation, boneRotation,
+                              sizeof(boneRotation)) &&
+                    IsRotation(boneRotation)) {
+                    std::memcpy(bone.rotation, boneRotation, sizeof(boneRotation));
+                }
             }
         }
     }
@@ -1712,6 +1902,24 @@ bool Game::SegmentClear(const Vec3& from, const Vec3& to, uintptr_t skipModel) c
     return true;
 }
 
+bool Game::LineOfSight(const Vec3& point, const Entity& target) const {
+    // While the occluder list is building there is no evidence of occlusion, so the point counts
+    // as clear instead of hiding every target for the first seconds.
+    if (!m_occludersReady) return true;
+    if (!PlausiblePoint(m_status.cameraPosition) || !PlausiblePoint(point)) return true;
+
+    const Vec3 delta = point - m_status.cameraPosition;
+    const float length = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    // The segment stops 1 stud short of the point so standing against a wall does not count as
+    // being behind it; a point closer than that is never occluded.
+    if (!(length > 1.0f)) return true;
+    const float scale = (length - 1.0f) / length;
+    const Vec3 end{m_status.cameraPosition.x + delta.x * scale,
+                   m_status.cameraPosition.y + delta.y * scale,
+                   m_status.cameraPosition.z + delta.z * scale};
+    return SegmentClear(m_status.cameraPosition, end, target.model);
+}
+
 bool Game::CanRead() const {
     return m_target != nullptr && m_target->CanReadProcess();
 }
@@ -1734,11 +1942,166 @@ uintptr_t Game::ModuleBase() const {
     return m_target != nullptr ? m_target->ModuleBase() : 0;
 }
 
+bool Game::SyscallsActive() const {
+    return m_syscallsOn && m_syscalls != nullptr && m_syscalls->Ready();
+}
+
+std::string Game::SyscallStatus() const {
+    if (m_syscalls == nullptr) return "not initialised";
+    if (!m_syscallsOn) {
+        return m_syscalls->Ready() ? "resolved, switched off in the panel"
+                                   : m_syscalls->Status();
+    }
+    return m_syscalls->Status();
+}
+
+unsigned long Game::SyscallWrites() const {
+    if (!SyscallsActive()) return 0;
+    return m_syscalls->Writes();
+}
+
+// The equipped Tool is a direct child of the character model on every rig this client produces,
+// but a game can nest it inside a Model or a folder, so two levels are walked. Only the class name
+// is compared, and the instance name is read with the same reader the ESP uses for player names.
+const std::string& Game::LocalToolName() const {
+    if (m_localModel == 0) {
+        m_toolName.clear();
+        m_toolNameModel = 0;
+        return m_toolName;
+    }
+    const double now = static_cast<double>(GetTickCount64()) * 0.001;
+    if (m_toolNameModel == m_localModel && m_toolNameAt >= 0.0 && now - m_toolNameAt < 0.25)
+        return m_toolName;
+    m_toolNameAt = now;
+    m_toolNameModel = m_localModel;
+    m_toolName.clear();
+
+    std::vector<uintptr_t> levelOne;
+    if (!ReadChildren(m_localModel, levelOne)) return m_toolName;
+    for (const uintptr_t child : levelOne) {
+        if (child == 0) continue;
+        std::string className;
+        if (ReadClassName(child, className) && className == "Tool") {
+            std::string name;
+            if (ReadInstanceName(child, name)) m_toolName = name;
+            return m_toolName;
+        }
+    }
+    for (const uintptr_t child : levelOne) {
+        if (child == 0) continue;
+        std::string className;
+        if (!ReadClassName(child, className)) continue;
+        if (className != "Model" && className != "Folder" && className != "Backpack") continue;
+        std::vector<uintptr_t> levelTwo;
+        if (!ReadChildren(child, levelTwo)) continue;
+        for (const uintptr_t grandChild : levelTwo) {
+            if (grandChild == 0) continue;
+            std::string innerClass;
+            if (!ReadClassName(grandChild, innerClass) || innerClass != "Tool") continue;
+            std::string name;
+            if (ReadInstanceName(grandChild, name)) m_toolName = name;
+            return m_toolName;
+        }
+    }
+    return m_toolName;
+}
+
+AvatarColors Game::LocalAvatarColors() const {
+    AvatarColors result;
+    if (m_localModel == 0) return result;
+    const double now = static_cast<double>(GetTickCount64()) * 0.001;
+    if (m_avatarColorsModel == m_localModel && m_avatarColorsAt >= 0.0 &&
+        now - m_avatarColorsAt < 0.25) {
+        return m_avatarColors;
+    }
+    m_avatarColorsAt = now;
+    m_avatarColorsModel = m_localModel;
+    m_avatarColors = AvatarColors{};
+
+    std::vector<uintptr_t> children;
+    if (!ReadChildren(m_localModel, children)) return m_avatarColors;
+    for (const uintptr_t child : children) {
+        if (child == 0) continue;
+        std::string className;
+        if (!ReadClassName(child, className) || className != "BodyColors") continue;
+
+        uint32_t rgb[6]{};
+        bool ok = true;
+        for (int i = 0; i < 6 && ok; ++i) {
+            const uintptr_t record =
+                child + RbxOffsets::BodyColorsFirstColor +
+                static_cast<uintptr_t>(i) * RbxOffsets::BodyColorRecordStride;
+            uint32_t brickId = 0;
+            float c[3]{};
+            if (!Read(record, brickId) || !Read(record + 4, c)) {
+                ok = false;
+                break;
+            }
+            if (brickId < 1 || brickId > 4096) ok = false;
+            for (float channel : c) {
+                if (!std::isfinite(channel) || channel < -0.001f || channel > 1.001f) ok = false;
+            }
+            if (!ok) break;
+            const auto byte = [](float v) {
+                return static_cast<uint32_t>(
+                    std::clamp(static_cast<int>(std::lround(v * 255.0f)), 0, 255));
+            };
+            rgb[i] = (byte(c[0]) << 16) | (byte(c[1]) << 8) | byte(c[2]);
+        }
+        if (!ok) continue;
+        result.head = rgb[0];
+        result.torso = rgb[1];
+        result.leftArm = rgb[2];
+        result.rightArm = rgb[3];
+        result.leftLeg = rgb[4];
+        result.rightLeg = rgb[5];
+        result.known = true;
+        break;
+    }
+    m_avatarColors = result;
+    return m_avatarColors;
+}
+
+AvatarRig Game::LocalAvatarRig() const {
+    if (m_localModel == 0) return AvatarRig::Unknown;
+    const double now = static_cast<double>(GetTickCount64()) * 0.001;
+    if (m_avatarRigModel == m_localModel && m_avatarRigAt >= 0.0 && now - m_avatarRigAt < 0.25) {
+        return m_avatarRig;
+    }
+    m_avatarRigAt = now;
+    m_avatarRigModel = m_localModel;
+    m_avatarRig = AvatarRig::Unknown;
+
+    std::vector<uintptr_t> children;
+    if (!ReadChildren(m_localModel, children)) return m_avatarRig;
+    bool r15 = false;
+    bool r6 = false;
+    for (const uintptr_t child : children) {
+        if (child == 0) continue;
+        std::string name;
+        if (!ReadInstanceName(child, name)) continue;
+        if (name == "UpperTorso" || name == "LowerTorso" || name == "LeftUpperArm" ||
+            name == "RightUpperArm") {
+            r15 = true;
+        } else if (name == "Torso" || name == "Left Arm" || name == "Right Arm" ||
+                   name == "Left Leg" || name == "Right Leg") {
+            r6 = true;
+        }
+    }
+    if (r15) m_avatarRig = AvatarRig::R15;
+    else if (r6) m_avatarRig = AvatarRig::R6;
+    return m_avatarRig;
+}
+
 bool Game::ReadBytes(uintptr_t address, void* out, std::size_t size) const {
     if (!CanRead() || address == 0 || out == nullptr || size == 0) return false;
     ++m_readCalls;
     if (m_kernel != nullptr && m_kernel->IsOpen() && m_kernel->CanRead()) {
         return m_kernel->Read(m_target->Status().pid, address, out, size);
+    }
+    if (SyscallsActive()) {
+        if (m_syscalls->Read(m_target->ProcessHandle(), address, out, size)) return true;
+        // fall through: a syscall that the kernel refused must not black out the feature
     }
     SIZE_T read = 0;
     const BOOL ok = ReadProcessMemory(m_target->ProcessHandle(), reinterpret_cast<LPCVOID>(address), out, size, &read);
@@ -1752,6 +2115,10 @@ bool Game::WriteBytes(uintptr_t address, const void* data, std::size_t size) con
     if (address < 0x10000ull || address > 0x00007FFFFFFFFFFFull) return false;
     if (m_kernel != nullptr && m_kernel->IsOpen() && m_kernel->CanWrite()) {
         return m_kernel->Write(m_target->Status().pid, address, data, size);
+    }
+    if (SyscallsActive()) {
+        if (m_syscalls->Write(m_target->ProcessHandle(), address, data, size)) return true;
+        // fall through to the Win32 call for this one operation
     }
     SIZE_T written = 0;
     const BOOL ok = WriteProcessMemory(m_target->ProcessHandle(), reinterpret_cast<LPVOID>(address), data, size, &written);
@@ -1931,6 +2298,12 @@ bool Game::WriteAddressAllowed(WriteTag tag, uintptr_t address, std::size_t size
     switch (tag) {
         case WriteTag::Camera:
             return WithinObject(m_status.camera, 0x400, address, size) && CameraStillCurrent();
+        case WriteTag::Freecam:
+            // The detached camera CFrame (rotation + position) and its detach fields, or the local
+            // root primitive's translation for Lock Character / teleport.
+            return (WithinObject(m_status.camera, 0x400, address, size) && CameraStillCurrent()) ||
+                   (m_status.primitive != 0 && WithinObject(m_status.primitive, 0x200, address, size) &&
+                    PrimitiveIsLive(m_status.primitive));
         case WriteTag::Silent:
             // Three legitimate targets: the camera (redirection), the service itself (the dumped
             // MousePosition), and the service's InputObject (where published externals write the
@@ -1941,6 +2314,13 @@ bool Game::WriteAddressAllowed(WriteTag tag, uintptr_t address, std::size_t size
                     MouseServiceStillCurrent()) ||
                    (WithinObject(MouseInputObject(), 0x400, address, size) &&
                     InputObjectStillCurrent());
+        case WriteTag::SilentRotation: {
+            // The target primitive is re-proved live on every write, and the address has to sit
+            // inside that primitive's own span. A part freed by a respawn fails both.
+            const uintptr_t primitive = m_silentRotationTarget.load(std::memory_order_relaxed);
+            return primitive != 0 && WithinObject(primitive, 0x400, address, size) &&
+                   PrimitiveIsLive(primitive);
+        }
         case WriteTag::World:
             return WithinObject(m_lighting, 0x400, address, size) && LightingStillCurrent();
         case WriteTag::Speed:
@@ -1972,9 +2352,27 @@ const char* Game::WriteTagName(WriteTag tag) {
         case WriteTag::Wallbang: return "wallbang";
         case WriteTag::World: return "world";
         case WriteTag::Camera: return "camera-aim";
+        case WriteTag::Freecam: return "freecam";
         case WriteTag::Silent: return "silent-aim";
+        case WriteTag::SilentRotation: return "silent-rot";
         default: return "other";
     }
+}
+
+bool Game::WritePrimitiveField(WriteTag tag, uintptr_t primitive, uintptr_t fieldOffset,
+                               const void* data, std::size_t size) const {
+    if (primitive == 0 || data == nullptr || size == 0 || size > 0x400) return false;
+    if (fieldOffset > 0x400) return false;
+    // Proven here so the gate that runs inside WriteTagged checks the same object this call was
+    // computed for, instead of trusting a pointer from an earlier tick.
+    if (!PrimitiveIsLive(primitive)) {
+        m_writeRefused.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    m_silentRotationTarget.store(primitive, std::memory_order_relaxed);
+    const bool ok = WriteTagged(tag, primitive + fieldOffset, data, size);
+    m_silentRotationTarget.store(0, std::memory_order_relaxed);
+    return ok;
 }
 
 bool Game::WriteTagged(WriteTag tag, uintptr_t address, const void* data, std::size_t size) const {

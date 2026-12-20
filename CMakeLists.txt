@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 project(roblox_external LANGUAGES CXX)
 
+enable_language(RC)
+set(MOCHA_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/mocha.ico")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/app.rc.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/mocha_icon.rc" @ONLY)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -13,15 +18,15 @@ endif()
 # Rust core (core/): configuration document + frame telemetry, linked as a static library so the
 # shipped binary stays a single exe. Built with cargo before the overlay links.
 # ---------------------------------------------------------------------------------------------
-option(ILLUMINATI_RUST_CORE "Build and link the Rust core" ON)
+option(MOCHA_RUST_CORE "Build and link the Rust core" ON)
 
-if(ILLUMINATI_RUST_CORE)
+if(MOCHA_RUST_CORE)
     set(CARGO_EXECUTABLE "" CACHE FILEPATH "cargo.exe used to build core/. Empty = auto-detect.")
 
     # A cargo that answers --version is the only one worth using. The rustup shims in ~/.cargo/bin
     # can be present but not executable (they fail with "cannot execute" while the toolchain's own
     # binaries work), so detect by running it, not by finding a file name.
-    function(illuminati_cargo_works candidate result)
+    function(mocha_cargo_works candidate result)
         set(${result} FALSE PARENT_SCOPE)
         if(NOT candidate)
             return()
@@ -35,21 +40,21 @@ if(ILLUMINATI_RUST_CORE)
 
     set(_ill_cargo "")
     if(CARGO_EXECUTABLE)
-        illuminati_cargo_works("${CARGO_EXECUTABLE}" _ill_ok)
+        mocha_cargo_works("${CARGO_EXECUTABLE}" _ill_ok)
         if(NOT _ill_ok)
             message(FATAL_ERROR "CARGO_EXECUTABLE=${CARGO_EXECUTABLE} does not run (--version failed).")
         endif()
         set(_ill_cargo "${CARGO_EXECUTABLE}")
     else()
         find_program(_ill_found_cargo NAMES cargo)
-        illuminati_cargo_works("${_ill_found_cargo}" _ill_ok)
+        mocha_cargo_works("${_ill_found_cargo}" _ill_ok)
         if(_ill_ok)
             set(_ill_cargo "${_ill_found_cargo}")
         else()
             # Fall back to any installed toolchain's own cargo.
             file(GLOB _ill_toolchains "$ENV{USERPROFILE}/.rustup/toolchains/*/bin/cargo.exe")
             foreach(_candidate ${_ill_toolchains})
-                illuminati_cargo_works("${_candidate}" _ill_ok)
+                mocha_cargo_works("${_candidate}" _ill_ok)
                 if(_ill_ok)
                     set(_ill_cargo "${_candidate}")
                     break()
@@ -62,7 +67,7 @@ if(ILLUMINATI_RUST_CORE)
         message(FATAL_ERROR
             "The Rust core is enabled but no working cargo was found.\n"
             "Install Rust, or configure with -DCARGO_EXECUTABLE=C:/path/to/cargo.exe,\n"
-            "or build without it with -DILLUMINATI_RUST_CORE=OFF.")
+            "or build without it with -DMOCHA_RUST_CORE=OFF.")
     endif()
 
     # rustc is taken from the same directory as cargo: that is what makes this work when the PATH
@@ -75,7 +80,7 @@ if(ILLUMINATI_RUST_CORE)
 
     set(_ill_core_dir "${CMAKE_CURRENT_SOURCE_DIR}/core")
     set(_ill_core_target "${CMAKE_CURRENT_BINARY_DIR}/rust")
-    set(_ill_core_lib "${_ill_core_target}/release/illuminati_core.lib")
+    set(_ill_core_lib "${_ill_core_target}/release/mocha_core.lib")
 
     if(_ill_rustc)
         set(_ill_rust_env RUSTC=${_ill_rustc})
@@ -93,13 +98,13 @@ if(ILLUMINATI_RUST_CORE)
                 "${_ill_cargo}" build --release --manifest-path "${_ill_core_dir}/Cargo.toml"
         DEPENDS ${_ill_core_sources}
         WORKING_DIRECTORY "${_ill_core_dir}"
-        COMMENT "cargo build --release (illuminati_core)"
+        COMMENT "cargo build --release (mocha_core)"
         VERBATIM)
 
-    add_custom_target(illuminati_core_rust DEPENDS "${_ill_core_lib}")
+    add_custom_target(mocha_core_rust DEPENDS "${_ill_core_lib}")
 
-    add_library(illuminati_core STATIC IMPORTED GLOBAL)
-    set_target_properties(illuminati_core PROPERTIES IMPORTED_LOCATION "${_ill_core_lib}")
+    add_library(mocha_core STATIC IMPORTED GLOBAL)
+    set_target_properties(mocha_core PROPERTIES IMPORTED_LOCATION "${_ill_core_lib}")
 endif()
 
 include(FetchContent)
@@ -126,6 +131,7 @@ target_include_directories(imgui_backend PUBLIC
 target_compile_definitions(imgui_backend PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 
 add_executable(roblox_external WIN32
+    ${CMAKE_CURRENT_BINARY_DIR}/mocha_icon.rc
     src/main.cpp
     src/app.cpp
     src/app.hpp
@@ -141,6 +147,8 @@ add_executable(roblox_external WIN32
     src/game.hpp
     src/movement.cpp
     src/movement.hpp
+    src/freecam.cpp
+    src/freecam.hpp
     src/esp.cpp
     src/esp.hpp
     src/exploits.cpp
@@ -161,6 +169,8 @@ add_executable(roblox_external WIN32
     src/events.hpp
     src/hitsound.cpp
     src/hitsound.hpp
+    src/bullettracer.cpp
+    src/bullettracer.hpp
     src/hover.cpp
     src/hover.hpp
     src/hitmarker.cpp
@@ -173,6 +183,8 @@ add_executable(roblox_external WIN32
     src/performance.hpp
     src/playerlist.cpp
     src/playerlist.hpp
+    src/presence.cpp
+    src/presence.hpp
     src/waypoints.cpp
     src/waypoints.hpp
     src/autoclicker.cpp
@@ -190,6 +202,7 @@ add_executable(roblox_external WIN32
     src/updater.cpp
     src/updater.hpp
     src/kernel.cpp
+    src/syscall.cpp
     src/kernel.hpp
     src/kernel_proto.hpp
     src/live_offsets.cpp
@@ -200,6 +213,7 @@ add_executable(roblox_external WIN32
 target_compile_definitions(roblox_external PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00
 )
+set_target_properties(roblox_external PROPERTIES OUTPUT_NAME "mocha")
 target_include_directories(roblox_external PRIVATE src)
 target_link_libraries(roblox_external PRIVATE
     imgui_backend
@@ -217,10 +231,10 @@ target_link_libraries(roblox_external PRIVATE
     winhttp
 )
 
-if(ILLUMINATI_RUST_CORE)
+if(MOCHA_RUST_CORE)
     target_include_directories(roblox_external PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/core")
     target_link_libraries(roblox_external PRIVATE
-        illuminati_core
+        mocha_core
         # Rust's std pulls these in on the MSVC target; naming them here keeps the link explicit.
         ntdll
         userenv
@@ -230,13 +244,85 @@ if(ILLUMINATI_RUST_CORE)
         # WaitOnAddress / WakeByAddress* (std sync primitives, e.g. OnceLock in the FFI).
         Synchronization
     )
-    add_dependencies(roblox_external illuminati_core_rust)
-    target_compile_definitions(roblox_external PRIVATE ILLUMINATI_HAVE_RUST_CORE=1)
+    add_dependencies(roblox_external mocha_core_rust)
+    target_compile_definitions(roblox_external PRIVATE MOCHA_HAVE_RUST_CORE=1)
 endif()
 
-# ILLUMINATI loader: a separate launcher that starts the overlay with --mode usermode|kernel.
+# roblox_quick: the lean external. One panel with silent aim and ESP, built from the same tested
+# core modules as roblox_external (target, chain, entity scan, aim/silent write paths, ESP draw,
+# overlay) with src/quick/main.cpp as the only new source. No movement, triggerbot, radar, world
+# edits or config persistence.
+add_executable(roblox_quick WIN32
+    src/quick/main.cpp
+    src/keybind.cpp
+    src/keybind.hpp
+    src/overlay.cpp
+    src/overlay.hpp
+    src/target.cpp
+    src/target.hpp
+    src/game.cpp
+    src/game.hpp
+    src/aim.cpp
+    src/aim.hpp
+    src/esp.cpp
+    src/esp.hpp
+    src/humanizer.cpp
+    src/humanizer.hpp
+    src/live_offsets.cpp
+    src/live_offsets.hpp
+    src/kernel.cpp
+    src/kernel.hpp
+    src/syscall.cpp
+    src/syscall.hpp
+    src/friends.cpp
+    src/friends.hpp
+    src/parts.hpp
+    src/offsets_roblox.hpp
+)
+target_compile_definitions(roblox_quick PRIVATE
+    UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00
+)
+set_target_properties(roblox_quick PROPERTIES OUTPUT_NAME "mocha_quick")
+target_include_directories(roblox_quick PRIVATE src)
+target_link_libraries(roblox_quick PRIVATE
+    imgui_backend
+    d3d11
+    dxgi
+    dwmapi
+    psapi
+    shell32
+    winmm
+)
+if(MOCHA_RUST_CORE)
+    # aim.cpp calls Friends::IsFriend; friends.cpp keeps its list in the Rust core.
+    target_include_directories(roblox_quick PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/core")
+    target_link_libraries(roblox_quick PRIVATE
+        mocha_core
+        ntdll
+        userenv
+        ws2_32
+        bcrypt
+        advapi32
+        Synchronization
+    )
+    add_dependencies(roblox_quick mocha_core_rust)
+else()
+    message(FATAL_ERROR "roblox_quick needs the Rust core (friends.cpp); build with -DMOCHA_RUST_CORE=ON.")
+endif()
+# Same runtime offset table the full tool loads: a table for another build is ignored, never used.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/offsets.live.ini")
+    add_custom_command(TARGET roblox_quick POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/offsets.live.ini"
+            "$<TARGET_FILE_DIR:roblox_quick>/offsets.live.ini"
+        VERBATIM)
+endif()
+
+# MOCHA loader: a separate launcher that starts the overlay with --mode usermode|kernel.
+
 # It never touches the game; it only probes the driver and spawns the overlay next to it.
-add_executable(illuminati_loader WIN32
+add_executable(mocha_loader WIN32
+    ${CMAKE_CURRENT_BINARY_DIR}/mocha_icon.rc
     src/loader/main.cpp
     src/loader/ui.cpp
     src/loader/ui.hpp
@@ -244,11 +330,11 @@ add_executable(illuminati_loader WIN32
     src/loader/core.hpp
     src/kernel_proto.hpp
 )
-target_compile_definitions(illuminati_loader PRIVATE
+target_compile_definitions(mocha_loader PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00
 )
-target_include_directories(illuminati_loader PRIVATE src src/loader)
-target_link_libraries(illuminati_loader PRIVATE
+target_include_directories(mocha_loader PRIVATE src src/loader)
+target_link_libraries(mocha_loader PRIVATE
     imgui_backend
     d3d11
     dxgi
@@ -288,9 +374,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/figure_girl.png")
         VERBATIM)
 endif()
 
-# Ship the branded seal next to the overlay, which is where Figure::SealPath looks. Without this the
-# menu and the top pill silently fall back to the vector eye instead of the shipped engraving.
-foreach(_ill_seal IN ITEMS "emblem_mark" "emblem" "logo")
+# Ship the Mocha brand mark next to the overlay, which is where Figure::SealPath looks. Without this the
+# menu and the top pill fall back to the vector cup glyph instead of the shipped stamp.
+foreach(_ill_seal IN ITEMS "mocha_mark" "mocha")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/${_ill_seal}.png")
         add_custom_command(TARGET roblox_external POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory

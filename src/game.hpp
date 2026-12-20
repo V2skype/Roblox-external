@@ -25,6 +25,13 @@ struct Bone {
     std::string name;
     uintptr_t primitive = 0;
     Vec3 position;
+    // The part's oriented box (Primitive.Size, half-extents; Primitive.Rotation, row-major 3x3).
+    // Size is read once at entity scan time, rotation refreshes with the bone so the chams and the
+    // wireframe skeleton follow limb animation. boxValid is false when the reads were rejected,
+    // in which case the part is drawn as a point/line only.
+    Vec3 size;
+    float rotation[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    bool boxValid = false;
 };
 
 // One drawn / aimed-at character. Found through the Players service when the child layout
@@ -36,6 +43,10 @@ struct Entity {
     uintptr_t rootPart = 0;
     uintptr_t rootPrimitive = 0;
     std::string name;
+    // Name of an equipped Tool child of the character model (empty when none is held). Read at
+    // entity-scan time from the model's direct children, with a one-level search inside
+    // Model/Folder children like Game::LocalToolName.
+    std::string tool;
 
     // Player.Team, when the entity came from the Players service.
     uint64_t team = 0;
@@ -82,6 +93,14 @@ struct GameStatus {
     uintptr_t staticPointer = 0;
     uintptr_t fakeDataModel = 0;
     uintptr_t dataModel = 0;
+    // DataModel identity (DataModel + 0x198/0x1A0/0x1A8/0x1C4; Skid-Hub dump 0.751.0.7511594,
+    // read live on version-c1f9d027352b4852). placeKnown is true only when PlaceId and GameId both
+    // read as positive values on the object whose class is DataModel.
+    bool placeKnown = false;
+    int64_t creatorId = 0;
+    int64_t gameId = 0;
+    int64_t placeId = 0;
+    int32_t placeVersion = 0;
     uintptr_t workspace = 0;
     uintptr_t camera = 0;
     uintptr_t humanoid = 0;
@@ -148,10 +167,47 @@ struct GameStatus {
 };
 
 class KernelMemory;
+class DirectSyscall;
+
+// Local avatar's six body-part colours read from the character's BodyColors child (memory order:
+// assumed Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg). `known` is false when the child
+// is missing, unreadable, or any record fails the plausibility check; callers then fall back to
+// a default palette instead of painting a garbage colour.
+struct AvatarColors {
+    bool known = false;
+    uint32_t head = 0;
+    uint32_t torso = 0;
+    uint32_t leftArm = 0;
+    uint32_t rightArm = 0;
+    uint32_t leftLeg = 0;
+    uint32_t rightLeg = 0;
+};
+
+// Rig type of the local character, read from its body-part names: R15 when UpperTorso /
+// LowerTorso / LeftUpperArm exist, R6 when Torso / "Left Arm" / "Left Leg" exist. Unknown when
+// the character is not resolved or carries neither set.
+enum class AvatarRig { Unknown, R15, R6 };
 
 class Game {
 public:
     void Bind(Target* target) { m_target = target; }
+
+    // Direct-syscall transport, the mechanism the reference client uses for the same writes. It
+    // sits between the kernel driver and the ordinary Win32 call: kernel > syscalls > Win32. Every
+    // read and write in this class goes through whichever of the three is active, so enabling it
+    // changes the transport only, never the address checks above it. A failure inside a syscall
+    // write falls back to WriteProcessMemory for that one operation instead of losing the write.
+    void SetSyscalls(DirectSyscall* syscalls) { m_syscalls = syscalls; }
+    void EnableSyscalls(bool enable) { m_syscallsOn = enable; }
+    bool SyscallsActive() const;
+    std::string SyscallStatus() const;
+    // Writes that went through the syscall stubs since start-up (0 when the transport is off).
+    unsigned long SyscallWrites() const;
+
+    // Name of the local character's currently equipped Tool, empty when nothing is held or the
+    // child list cannot be walked. Read from the live character each call (cached 250 ms) and
+    // used by the silent-aim projectile filter, which is the one thing the reference client does
+    // with the tool's name (`Bow` / `Crossbow` are compared in its silent-aim tick).
 
     // Optional kernel transport. When set and open, every read and write goes through the driver
     // instead of ReadProcessMemory/WriteProcessMemory; the address checks and pacing above it are
@@ -161,6 +217,9 @@ public:
 
     void Refresh();
     bool RefreshCharacter();
+    // Drops the cached entity list, occluder list, character slow-pass timer and scan timers so
+    // the next ticks read everything again from the live client (Session card -> Rescan).
+    void ForceRescan();
 
     // Scans the world part list and rebuilds the entity list. Chunked: each call does a bounded
     // amount of work, so a 20k-part map never stalls a frame.
@@ -173,7 +232,10 @@ public:
     // only the box and the name are drawn. `visibility` covers the occluder cache that only the
     // line-of-sight colour and wall bang read. Defaults are all true so a caller that never sets
     // them keeps the old behaviour.
-    void SetScanDemand(bool entities, bool bones, bool visibility);
+    // partBoxes: also refresh each bone's Primitive.Rotation so the chams / wireframe skeleton
+    // follow limb animation. That is one extra read per bone per bone tick, so it is only paid
+    // while a consumer of the part boxes is on.
+    void SetScanDemand(bool entities, bool bones, bool visibility, bool partBoxes = false);
 
     const GameStatus& Status() const { return m_status; }
     const std::vector<Entity>& Entities() const { return m_entities; }
@@ -185,6 +247,21 @@ public:
 
     // Players.LocalPlayer.ModelInstance: the local character model, 0 until it is resolved.
     uintptr_t LocalModel() const { return m_localModel; }
+
+    // The name of the BasePart that owns `primitive`, resolved through Primitive.Owner. Public
+    // because the silent-aim rotation method has to pick the character's root part out of
+    // ModelPartPrimitives, and the name is the only discriminator the tool already trusts. False
+    // when the owner does not describe itself or its name cannot be read.
+    bool PrimitivePartName(uintptr_t primitive, std::string& name) const;
+
+    // The destination Matcha's rotation write resolves: the Camera instance's child whose name is
+    // "Part", then that part's Primitive (BasePart.Primitive, 0x178). This is the same two-step
+    // lookup published externals use for camera-basis silent aim, and the same shape Matcha's own
+    // chain has (`ReadPtr(instance_named_Part + 0x178) + 0xB0`). Returns 0 - with the reason in
+    // `note` when it is non-null - when the camera has no such child, when its child list cannot
+    // be read, or when the primitive does not point back at the part that owns it. 0 is never
+    // turned into an address by the caller: it falls back to the camera CFrame block instead.
+    uintptr_t CameraBasisPrimitive(std::string* note = nullptr) const;
 
     // Every BasePart.Primitive under `model`, including accessories and tools, found by walking the
     // instance child list up to `maxDepth` levels. Each candidate is accepted only when the part at
@@ -274,7 +351,15 @@ public:
         Wallbang,
         World,
         Camera,
+        // Freecam: the camera CFrame / CameraType / CameraSubject while detached, and the local
+        // root primitive for Lock Character / teleport. Kept apart from Camera (camera aim) so the
+        // journal names the feature that wrote.
+        Freecam,
         Silent,
+        // The silent-aim rotation write: a 36-byte block inside a live primitive, the destination
+        // Matcha's own consumer uses (BasePart.Primitive then +0xB0). It is kept apart from Silent
+        // so the mouse/camera gate above cannot be widened to admit an arbitrary object.
+        SilentRotation,
     };
     static const char* WriteTagName(WriteTag tag);
 
@@ -323,6 +408,14 @@ public:
     bool WriteAddressAllowed(WriteTag tag, uintptr_t address, std::size_t size) const;
     void RecordWrite(WriteTag tag, uintptr_t address, std::size_t size, bool allowed) const;
 
+    const std::string& LocalToolName() const;
+
+    // Body colours of the local character, cached like LocalToolName (250 ms / model change).
+    AvatarColors LocalAvatarColors() const;
+
+    // Rig type of the local character (R15 / R6), cached like LocalAvatarColors.
+    AvatarRig LocalAvatarRig() const;
+
     // Number of ReadProcessMemory calls since start. Displayed next to the frame time so the cost
     // of the refresh loop is visible instead of guessed at.
     std::uint64_t ReadCallCount() const { return m_readCalls; }
@@ -353,6 +446,12 @@ public:
 
     // Engine render projection. Verified against the live matrix; see offsets_roblox.hpp.
     bool WorldToScreen(const Vec3& world, float width, float height, float& screenX, float& screenY) const;
+
+    // Render size the camera viewport pair is expressed in: VisualEngine+0xB10 (float[4], what the
+    // reference silent loop calls visualengine.get_dimensions()), falling back to the camera's own clone at
+    // Camera+0x2C4 when the visual engine is not resolved. Returns false when neither reads
+    // plausibly, so a caller can fall back to the window's client rect instead of guessing.
+    bool ViewportSize(float& width, float& height) const;
 
 private:
     struct ModelBounds {
@@ -410,7 +509,20 @@ private:
 
     Target* m_target = nullptr;
     KernelMemory* m_kernel = nullptr;
+    DirectSyscall* m_syscalls = nullptr;
+    bool m_syscallsOn = false;
     mutable std::uint64_t m_readCalls = 0;
+    // Equipped Tool lookup for the silent-aim projectile filter. The child walk behind it is a
+    // handful of reads, so it is cached rather than repeated per frame.
+    mutable std::string m_toolName;
+    mutable double m_toolNameAt = -1.0;
+    mutable uintptr_t m_toolNameModel = 0;
+    mutable AvatarColors m_avatarColors;
+    mutable double m_avatarColorsAt = -1.0;
+    mutable uintptr_t m_avatarColorsModel = 0;
+    mutable AvatarRig m_avatarRig = AvatarRig::Unknown;
+    mutable double m_avatarRigAt = -1.0;
+    mutable uintptr_t m_avatarRigModel = 0;
 
     struct WriteRecord {
         uintptr_t address = 0;
@@ -443,6 +555,9 @@ private:
     mutable std::array<WriteRecord, kWriteJournalSize> m_writeJournal{};
     mutable std::atomic<unsigned> m_writeCursor{0};
     mutable std::atomic<unsigned> m_writeRefused{0};
+    // The primitive WritePrimitiveField last proved live. WriteAddressAllowed reads it so the
+    // identity proof is part of the gate rather than a promise the caller made earlier.
+    mutable std::atomic<uintptr_t> m_silentRotationTarget{0};
     double m_lastCharacterSlow = -1.0;
     double m_lastBoneRefresh = -1.0;
     // Humanoid -> HumanoidRootPart cache. Written by RefreshCharacter and by HumanoidIsLive's
@@ -459,6 +574,10 @@ private:
     std::chrono::steady_clock::time_point m_lastRefresh{};
 
     std::vector<Entity> m_entities;
+    // True when m_entities is the Players-service list (names, teams, local flag). An empty
+    // Players pass is not "in charge": the world primitive scan takes over so games whose
+    // character rigs are not standard Player children still get entities.
+    bool m_entitiesFromPlayers = false;
     // Scan results accumulate here and replace m_entities only when the scan completes, so the
     // previously published list (ESP, aim) keeps working for the whole rescan window.
     std::vector<Entity> m_scanEntities;
@@ -498,6 +617,7 @@ private:
     bool m_demandEntities = true;
     bool m_demandBones = true;
     bool m_demandVisibility = true;
+    bool m_demandPartBoxes = false;
 
     bool SegmentClear(const Vec3& from, const Vec3& to, uintptr_t skipModel) const;
 

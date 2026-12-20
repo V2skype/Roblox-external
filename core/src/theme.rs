@@ -48,16 +48,16 @@ pub const TOKEN_NAMES: [&str; TOKEN_COUNT] = [
     "Muted text",
 ];
 
-/// The default palette, sampled from the artwork the tool ships as its character figure: cream-gold
-/// hair (225, 221, 186), a slate-violet outfit (102, 96, 112) and pale warm skin. Window #121017,
-/// panels #1A1820, fields #15131A, borders #2C2833 / #3F3948, muted #9C94A2, accent #E4B85F.
+/// The default "Dark" palette, sampled from the reference recording (2026-12-19): window
+/// #181A22, panels #202127, fields #2B2C33, borders #2F313A / #3D404B, accent plum #A83A8C,
+/// text #E6E6EE, muted #8B8B96.
 pub const DEFAULT_TOKENS: [u32; TOKEN_COUNT] = [
-    0x121017, 0x1A1820, 0x15131A, 0x2C2833, 0x3F3948, 0xE4B85F, 0xF0E9DD, 0x9C94A2,
+    0x181A22, 0x202127, 0x2B2C33, 0x2F313A, 0x3D404B, 0xA83A8C, 0xE6E6EE, 0x8B8B96,
 ];
 
 /// The measured magenta palette the menu used before the figure theme, kept as a preset so the old
 /// look is one click away and an ini written by an older build still resolves to it.
-pub const ILLUMINATI_TOKENS: [u32; TOKEN_COUNT] = [
+pub const MOCHA_TOKENS: [u32; TOKEN_COUNT] = [
     0x18171D, 0x212025, 0x1C1B22, 0x2D2C31, 0x37363C, 0xB607AE, 0xD4D3DA, 0x8A898F,
 ];
 
@@ -68,8 +68,8 @@ pub const SAPPHIRE_TOKENS: [u32; TOKEN_COUNT] = [
 
 /// Built-in presets. The first one is the default, so "reset" is just applying preset 0.
 pub const PRESETS: [(&str, [u32; TOKEN_COUNT]); 9] = [
-    ("Aurelia", DEFAULT_TOKENS),
-    ("Illuminati", ILLUMINATI_TOKENS),
+    ("Dark", DEFAULT_TOKENS),
+    ("Mocha", MOCHA_TOKENS),
     (
         "AMOLED",
         [0x000000, 0x0B0B0E, 0x121216, 0x1E1E23, 0x2B2B31, 0xB607AE, 0xE8E7EE, 0x7C7B84],
@@ -169,7 +169,7 @@ impl Theme {
             }
         }
         let mut text = String::with_capacity(256);
-        text.push_str("# illuminati theme v1\n");
+        text.push_str("# mocha theme v1\n");
         for (index, key) in TOKEN_KEYS.iter().enumerate() {
             let _ = writeln!(text, "{key}=0x{:06X}", self.tokens[index]);
         }
@@ -256,10 +256,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_the_figure_palette() {
+    fn default_is_the_dark_palette() {
         let theme = Theme::new();
-        assert_eq!(theme.token(ACCENT), Some(0xE4B85F));
-        assert_eq!(theme.token(BACKGROUND), Some(0x121017));
+        assert_eq!(theme.token(ACCENT), Some(0xA83A8C));
+        assert_eq!(theme.token(BACKGROUND), Some(0x181A22));
     }
 
     #[test]
@@ -272,14 +272,14 @@ mod tests {
 
     #[test]
     fn the_measured_magenta_palette_is_still_a_preset() {
-        assert_eq!(Theme::from_preset(1).unwrap().tokens(), ILLUMINATI_TOKENS);
+        assert_eq!(Theme::from_preset(1).unwrap().tokens(), MOCHA_TOKENS);
     }
 
     #[test]
     fn accent_bright_matches_the_cpp_arithmetic() {
-        // #E4B85F + 0.11 / 0.08 / 0.11, rounded to 8-bit (255, 204, 123) is what the C++ fallback
+        // #A83A8C + 0.11 / 0.08 / 0.11, rounded to 8-bit (196, 78, 168) is what the C++ fallback
         // multiplies into the hover and slider colours.
-        assert_eq!(Theme::new().accent_bright(), 0xFFCC7B);
+        assert_eq!(Theme::new().accent_bright(), 0xC44EA8);
     }
 
     #[test]
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips_every_token() {
-        let dir = std::env::temp_dir().join("illuminati_core_theme_test");
+        let dir = std::env::temp_dir().join("mocha_core_theme_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("round_trip.theme");
 
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn partial_file_keeps_untouched_tokens() {
-        let dir = std::env::temp_dir().join("illuminati_core_theme_test");
+        let dir = std::env::temp_dir().join("mocha_core_theme_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("partial.theme");
         std::fs::write(&path, "# older build\naccent=0x123456\nunknown=7\n").unwrap();
@@ -334,14 +334,14 @@ mod tests {
         let applied = theme.load(&path).unwrap();
         assert_eq!(applied, 1);
         assert_eq!(theme.token(ACCENT), Some(0x123456));
-        assert_eq!(theme.token(BORDER), Some(0x2C2833));
+        assert_eq!(theme.token(BORDER), Some(0x2F313A));
 
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn garbage_file_is_an_error() {
-        let dir = std::env::temp_dir().join("illuminati_core_theme_test");
+        let dir = std::env::temp_dir().join("mocha_core_theme_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("garbage.theme");
         std::fs::write(&path, "nothing useful here\n").unwrap();

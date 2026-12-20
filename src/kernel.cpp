@@ -45,7 +45,7 @@ bool KernelMemory::Open() {
         return false;
     }
     if (returned < sizeof(reply) || reply.magic != KernelProto::kReplyMagic) {
-        m_message = L"device \\\\.\\Illuminati is not this driver (bad reply magic)";
+        m_message = L"device \\\\.\\Mocha is not this driver (bad reply magic)";
         Close();
         return false;
     }

@@ -2,7 +2,7 @@
 
 #include "config.hpp"
 #include "game.hpp"
-#include "illuminati_core.h"
+#include "mocha_core.h"
 
 #include <array>
 

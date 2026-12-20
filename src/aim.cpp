@@ -3,6 +3,7 @@
 #include "friends.hpp"
 #include "offsets_roblox.hpp"
 #include "parts.hpp"
+#include "target.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,9 +15,12 @@ namespace {
 
 const char* g_state = "idle";
 
-// Uncalibrated: how much of the target's velocity is folded into the aim point at 100 %.
-constexpr float kPredictionHorizon = 0.12f;  // seconds of travel added
 constexpr float kMaxPredictedSpeed = 400.0f;  // studs/s, clamped so a teleport cannot throw the aim
+// Same idea for the second-order term: a character that snapped through a teleport must not turn
+// its own position jump into a huge acceleration lead.
+constexpr float kMaxPredictedAccel = 6000.0f;  // studs/s^2
+// Matrix caps its own prediction horizon at 2 s; anything past that is extrapolation, not aim.
+constexpr float kMaxPredictionHorizon = 2.0f;
 
 float Length(const Vec3& value) {
     return std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
@@ -139,6 +143,56 @@ bool TeamAllows(const Game& game, const Entity& entity) {
     return entity.team != status.localTeam;
 }
 
+// True when any point of the character projects inside the FOV circle around the cursor. The
+// reference silent loop keeps a target while any of its body parts is inside the circle, so a
+// target whose head left the ring but whose legs are still in it is not dropped. Bones cover every
+// part of the character assembly (head, torso, arms, legs, feet/hands on R15); when a character
+// has no bones the canonical part points are tried instead.
+bool AnyPartInFov(const Game& game, const Entity& entity, float width, float height, float cursorX,
+                  float cursorY, float fov) {
+    auto inside = [&](const Vec3& point) {
+        if (!parts::Finite(point)) return false;
+        float sx = 0.0f;
+        float sy = 0.0f;
+        if (!game.WorldToScreen(point, width, height, sx, sy)) return false;
+        if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
+        return std::hypot(sx - cursorX, sy - cursorY) <= fov;
+    };
+    if (!entity.bones.empty()) {
+        for (const Bone& bone : entity.bones) {
+            if (inside(bone.position)) return true;
+        }
+        return false;
+    }
+    for (int index : parts::AllPartIndices()) {
+        if (inside(parts::PointFor(entity, index))) return true;
+    }
+    return false;
+}
+
+// Matcha's silent-aim prediction, read out of its own tick (0x1401001a4..0x1401001f9 in the
+// 2026-12-15 image). Its predictor loads two fields of the aimed part's primitive: position
+// (helper 0x140186c30 -> Primitive+0xD4) and AssemblyLinearVelocity (helper 0x1401883c0 ->
+// Primitive+0xE0). With Prediction enabled it adds the velocity divided per axis to the point:
+//     point.x += velocity.x / X; point.z += velocity.z / X; point.y += velocity.y / Y
+// So the slider is a lead-time divisor, not a percentage: 1.00 adds one second of the part's
+// own velocity (studs/s). A divisor of zero or less means "no lead on that axis" rather than a
+// division by zero. The velocity is clamped to the same sanity ceiling the tracker uses so a
+// teleport snap cannot throw the aim point across the map.
+Vec3 SilentDividePrediction(const Vec3& point, const Vec3& velocity, float divX, float divY) {
+    if (!(divX > 0.001f) && !(divY > 0.001f)) return point;
+    Vec3 v = velocity;
+    const float speed = Length(v);
+    if (speed > kMaxPredictedSpeed) v = v * (kMaxPredictedSpeed / speed);
+    Vec3 out = point;
+    if (divX > 0.001f) {
+        out.x += v.x / divX;
+        out.z += v.z / divX;
+    }
+    if (divY > 0.001f) out.y += v.y / divY;
+    return parts::Finite(out) ? out : point;
+}
+
 }  // namespace
 
 const char* AimStateName() { return g_state; }
@@ -183,6 +237,96 @@ float Aimbot::Ease(int style, float t) const {
     }
 }
 
+bool Aimbot::PopSilentHit(SilentHit& out) {
+    if (m_silentHits.empty()) return false;
+    out = m_silentHits.front();
+    m_silentHits.pop_front();
+    return true;
+}
+
+void Aimbot::ObserveSilentHealth(const Game& game, const Entity& target, const Vec3& point,
+                                 double now) {
+    if (target.model == 0 || target.humanoid == 0) return;
+    // Read the live Humanoid.Health rather than the entity snapshot so a drop shows up on the
+    // tick it happens, the way the reference loop reads target.humanoid.read_health() every pass.
+    float health = target.health;
+    float live = 0.0f;
+    if (game.Read(target.humanoid + RbxOffsets::HumanoidHealth, live) && std::isfinite(live) &&
+        live >= 0.0f && live <= 100000.0f) {
+        health = live;
+    }
+    if (!std::isfinite(health) || health < 0.0f) return;
+
+    // A new target, or a gap long enough that the old sample is not comparable, starts a fresh
+    // baseline instead of reporting the difference as damage.
+    if (target.model != m_silentHealthModel || m_silentHealthAt < 0.0 ||
+        now - m_silentHealthAt > 0.5) {
+        m_silentHealthModel = target.model;
+        m_silentHealth = health;
+        m_silentHealthAt = now;
+        return;
+    }
+
+    const float previous = m_silentHealth;
+    m_silentHealth = health;
+    m_silentHealthAt = now;
+    if (!(health < previous)) return;  // heal or respawn just moves the baseline up
+
+    HitEvent event;
+    event.name = target.name.empty() ? "?" : target.name;
+    event.damage = previous - health;
+    event.killed = health <= 0.0f;
+    event.model = target.model;
+    if (m_silentHits.size() >= 32) m_silentHits.pop_front();
+    m_silentHits.push_back(SilentHit{event, game.Status().cameraPosition, point});
+}
+
+Vec3 Aimbot::ApplySilentSpread(const Vec3& point, const Vec3& origin, const Config& config, double now) {
+    if (!config.silentHitChanceOn) return point;
+
+    // Chance and spread are rolled together, at most once every 100 ms - the throttle Matcha
+    // applies (tick delta compared against 0x64 before the roll at 0x1401004a8).
+    if (m_spreadRoll.at < 0.0 || now - m_spreadRoll.at >= 0.1) {
+        m_spreadRoll.at = now;
+        static std::mt19937 rng{0x51e1d3u};
+        std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+        // Matcha draws 0..99.99 and deviates the shot when the draw reaches the chance, so the
+        // chance is the share of shots that stay exactly on the part.
+        // Matcha's draw is `rand() % 10000 / 100.0f`, i.e. a 0..99.99 percentage in hundredths,
+        // compared with `setae` against the chance slider: at or above the chance means miss.
+        const float roll = static_cast<float>(rng() % 10000u) / 100.0f;
+        m_spreadRoll.apply = roll >= std::clamp(config.silentHitChance, 0.0f, 100.0f);
+        m_spreadRoll.azimuth = unit(rng) * 6.2831853f;
+        const float lo = std::clamp(std::min(config.silentSpreadMin, config.silentSpreadMax), 0.0f, 90.0f);
+        const float hi = std::clamp(std::max(config.silentSpreadMin, config.silentSpreadMax), lo, 90.0f);
+        m_spreadRoll.magnitude = lo + unit(rng) * (hi - lo);
+    }
+    if (!m_spreadRoll.apply || m_spreadRoll.magnitude <= 0.01f) return point;
+
+    Vec3 direction = point - origin;
+    const float distance = Length(direction);
+    if (!(distance > 1e-3f) || !Normalize(direction)) return point;
+
+    // Turn the direction by `magnitude` degrees around an axis perpendicular to it, that axis
+    // being picked by the rolled azimuth. A zero radius leaves the point untouched.
+    Vec3 right = Cross(Vec3{0.0f, 1.0f, 0.0f}, direction);
+    if (!Normalize(right)) {
+        right = Cross(Vec3{1.0f, 0.0f, 0.0f}, direction);
+        if (!Normalize(right)) return point;
+    }
+    const Vec3 up = Cross(direction, right);
+    const float cosAz = std::cos(m_spreadRoll.azimuth);
+    const float sinAz = std::sin(m_spreadRoll.azimuth);
+    const Vec3 axis = right * cosAz + up * sinAz;
+
+    const float radians = m_spreadRoll.magnitude * 0.0174532925f;
+    const float cosA = std::cos(radians);
+    const float sinA = std::sin(radians);
+    Vec3 deviate = direction * cosA + axis * sinA;
+    if (!Normalize(deviate)) return point;
+    return origin + deviate * distance;
+}
+
 void Aimbot::UpdateTracks(const Game& game, double now) {
     if (m_lastTrackUpdate >= 0.0 && now - m_lastTrackUpdate < 0.008) return;
     const double dtWindow = m_lastTrackUpdate < 0.0 ? 0.0 : now - m_lastTrackUpdate;
@@ -200,8 +344,29 @@ void Aimbot::UpdateTracks(const Game& game, double now) {
             if (speed > kMaxPredictedSpeed) velocity = velocity * (kMaxPredictedSpeed / speed);
             // Smoothed so one bad sample does not jerk the aim point.
             track.velocity = track.velocity * 0.6f + velocity * 0.4f;
+
+            // Acceleration is the change between two smoothed velocity samples, the same second
+            // difference Matrix's motionHistory derives its acceleration from. It is kept separate
+            // from the velocity smoothing so one noisy frame cannot feed back into itself.
+            if (track.hasVelocity) {
+                const Vec3 change{track.velocity.x - track.prevVelocity.x,
+                                  track.velocity.y - track.prevVelocity.y,
+                                  track.velocity.z - track.prevVelocity.z};
+                Vec3 accel{change.x / static_cast<float>(dtWindow),
+                           change.y / static_cast<float>(dtWindow),
+                           change.z / static_cast<float>(dtWindow)};
+                const float magnitude = Length(accel);
+                if (magnitude > kMaxPredictedAccel) accel = accel * (kMaxPredictedAccel / magnitude);
+                track.accel = track.accel * 0.5f + accel * 0.5f;
+            } else {
+                track.accel = Vec3{};
+            }
+            track.prevVelocity = track.velocity;
+            track.hasVelocity = true;
         } else {
             track.velocity = Vec3{};
+            track.accel = Vec3{};
+            track.hasVelocity = false;
         }
         track.lastPosition = entity.rootPosition;
         track.lastTime = now;
@@ -211,32 +376,51 @@ void Aimbot::UpdateTracks(const Game& game, double now) {
     if (m_tracks.size() > 512) m_tracks.clear();
 }
 
-Vec3 Aimbot::PredictPoint(const Vec3& point, uintptr_t model, float percent) const {
-    if (percent <= 0.0f) return point;
+Vec3 Aimbot::PredictPoint(const Vec3& point, uintptr_t model, float percentXZ, float percentY,
+                          float horizon, bool useAccel) const {
+    if (percentXZ <= 0.0f && percentY <= 0.0f) return point;
     const auto it = m_tracks.find(model);
     if (it == m_tracks.end()) return point;
-    const Vec3 offset = it->second.velocity * (percent * 0.01f * kPredictionHorizon);
+    const Track& track = it->second;
+
+    const float seconds = std::clamp(horizon, 0.0f, kMaxPredictionHorizon);
+    const Vec3 velocity{track.velocity.x * percentXZ, track.velocity.y * percentY,
+                        track.velocity.z * percentXZ};
+    Vec3 offset = velocity * (0.01f * seconds);
+    if (useAccel) {
+        const Vec3 accel{track.accel.x * percentXZ, track.accel.y * percentY,
+                         track.accel.z * percentXZ};
+        offset = offset + accel * (0.005f * seconds * seconds);  // 0.5 * t^2 * 0.01
+    }
     const Vec3 predicted = point + offset;
     return parts::Finite(predicted) ? predicted : point;
 }
 
 void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     const bool silentMode = config.aimMode == 2;
+    m_targetScreenValid = false;
     // Nothing stays written between ticks: a silent window left open by a lost focus, a dead
     // target or a missing chain is closed here before anything else runs.
-    if (!silentMode) SilentDisarm(game, true);
-    // The pin is held for as long as silent aim has a target, not from the click onwards. The field
-    // it writes is only updated by the client when real input arrives (verified on this build: a
-    // written value survives indefinitely while the cursor is still), and weapon logic samples it
-    // at the press, which is before any write issued on the click edge could land. Releasing on
-    // button-up and re-pinning at the press meant every shot was fired from the real cursor.
+    if (!silentMode) {
+        SilentDisarm(game, true);
+        ResetSilentHealth();
+    }
+    // Every method's write is owned by the writer thread, which polls the fire button at ~1 ms:
+    // Magic-Bullet's viewport pair is held for as long as a target is kept armed (the client
+    // samples it when it builds the shot, not from a cursor event), while the mouse-position
+    // methods burst the target's screen point in on the left-button edge and hand the real cursor
+    // back when the click window closes, because a value left in that field drags the view.
 
-    if (!running || !config.aimEnabled) {
-        g_state = config.aimEnabled ? "waiting for chain" : "disabled";
+    // Silent aim is its own feature in the panel: its Enabled toggle sets aimMode 2 and does not
+    // touch aimEnabled (the Aimbot card's switch), so either one being armed runs the tick.
+    const bool aimArmed = config.aimEnabled || silentMode;
+    if (!running || !aimArmed) {
+        g_state = aimArmed ? "waiting for chain" : "disabled";
         m_stickyModel = 0;
         m_armedModel = 0;
         CameraRelease(game);
         SilentDisarm(game, true);
+        ResetSilentHealth();
         m_humanizer.Reset();
         return;
     }
@@ -244,15 +428,17 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
         g_state = "waiting for view matrix";
         CameraRelease(game);
         SilentDisarm(game, true);
+        ResetSilentHealth();
         m_humanizer.Reset();
         return;
     }
-    if (window == nullptr || GetForegroundWindow() != window) {
+    if (!IsGameForeground(window)) {
         g_state = "game not foreground";
         m_stickyModel = 0;
         m_armedModel = 0;
         CameraRelease(game);
         SilentDisarm(game, true);
+        ResetSilentHealth();
         m_humanizer.Reset();
         return;
     }
@@ -275,6 +461,7 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
         g_state = "no client rect";
         CameraRelease(game);
         SilentDisarm(game, true);
+        ResetSilentHealth();
         m_humanizer.Reset();
         return;
     }
@@ -282,19 +469,104 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     UpdateTracks(game, static_cast<double>(GetTickCount64()) * 0.001);
 
     const GameStatus& status = game.Status();
-    const float fov = std::clamp(config.aimFov, 4.0f, 2000.0f);
+    // Silent aim gets its own radius when its ring is on, so the ring that is drawn and the gate
+    // that is applied are the same number (Matcha keeps silent FOV separate for the same reason).
+    const float fov = silentMode && config.silentFovOn
+                          ? std::clamp(config.silentFov, 4.0f, 2000.0f)
+                          : std::clamp(config.aimFov, 4.0f, 2000.0f);
 
-    auto project = [&](const Entity& entity, float& px, float& py, Vec3& worldPoint) -> bool {
-        worldPoint = parts::PointFor(entity, config.aimTargetPart);
-        worldPoint = PredictPoint(worldPoint, entity.model, config.aimPrediction);
-        if (!parts::Finite(worldPoint)) return false;
-        if (Length(worldPoint - status.cameraPosition) > std::max(config.aimMaxDistance, 1.0f)) return false;
+    // aimTargetPart 9 draws the part from the four silent-panel weights. The roll is cached per
+    // model, so a target keeps the same point for the whole engagement instead of flickering
+    // between the head and a knee on every frame.
+    auto partFor = [&](const Entity& entity) -> int {
+        if (config.aimTargetPart != 9) return config.aimTargetPart;
+        const auto cached = m_weightedParts.find(entity.model);
+        if (cached != m_weightedParts.end()) return cached->second;
+        if (m_weightedParts.size() > 128) m_weightedParts.clear();
+        const int picked = parts::PickWeightedPart(config.silentPartChance);
+        m_weightedParts.emplace(entity.model, picked);
+        return picked;
+    };
+
+    // Matcha splits the checks per column: Silent Aim owns its Team/Visible/Health/Sticky toggles
+    // and Distance; the Aimbot column keeps aimTeamCheck/aimVisCheck/aimHealthCheck/aimSticky.
+    const bool teamCheck = silentMode ? config.silentTeamCheck : config.aimTeamCheck;
+    const bool visCheck = silentMode ? config.silentVisCheck : config.aimVisCheck;
+    const bool healthCheck = silentMode ? config.silentHealthCheck : config.aimHealthCheck;
+    const bool sticky = silentMode ? config.silentSticky : config.aimSticky;
+    const float maxDistance = silentMode ? std::max(config.silentDistance, 1.0f)
+                                         : std::max(config.aimMaxDistance, 1.0f);
+
+    const double spreadNow = static_cast<double>(GetTickCount64()) * 0.001;
+    auto projectOne = [&](const Entity& entity, int partIndex, float& px, float& py,
+                          Vec3& worldPoint) -> bool {
+        Vec3 point = parts::PointFor(entity, partIndex);
+        if (!parts::Finite(point)) return false;
+        // Silent aim carries its own prediction pair with Matcha's semantics: the target
+        // primitive's AssemblyLinearVelocity divided per axis (see SilentDividePrediction). The
+        // aimbot paths keep the Prediction card's percent-of-velocity interpretation.
+        if (silentMode) {
+            if (config.silentPredictOn) {
+                Vec3 velocity{};
+                if (entity.rootPrimitive != 0 &&
+                    game.Read(entity.rootPrimitive + RbxOffsets::PrimitiveVelocity, velocity) &&
+                    parts::Finite(velocity)) {
+                    point = SilentDividePrediction(point, velocity, config.silentPredictX,
+                                                   config.silentPredictY);
+                }
+            }
+        } else {
+            const float predictX = config.aimPredictOn ? config.aimPredictX : 0.0f;
+            const float predictY = config.aimPredictOn ? config.aimPredictY : 0.0f;
+            point = PredictPoint(point, entity.model, predictX, predictY,
+                                 config.aimPredictHorizon, config.aimPredictAccel);
+        }
+        if (!parts::Finite(point)) return false;
+        if (Length(point - status.cameraPosition) > maxDistance) return false;
         float sx = 0.0f;
         float sy = 0.0f;
-        if (!game.WorldToScreen(worldPoint, width, height, sx, sy)) return false;
+        if (!game.WorldToScreen(point, width, height, sx, sy)) return false;
         if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
         px = sx;
         py = sy;
+        worldPoint = point;
+        return true;
+    };
+    auto project = [&](const Entity& entity, float& px, float& py, Vec3& worldPoint) -> bool {
+        const int part = partFor(entity);
+        bool ok = false;
+        if (part == 7) {
+            // "Closest Part" (Matcha's default): among the seven body points, the one nearest
+            // to the cursor wins. The same point feeds the hit part for the whole engagement.
+            float bestDist = 0.0f;
+            for (int index : parts::AllPartIndices()) {
+                float sx = 0.0f;
+                float sy = 0.0f;
+                Vec3 point{};
+                if (!projectOne(entity, index, sx, sy, point)) continue;
+                const float dist = std::hypot(sx - cursorX, sy - cursorY);
+                if (!ok || dist < bestDist) {
+                    ok = true;
+                    bestDist = dist;
+                    px = sx;
+                    py = sy;
+                    worldPoint = point;
+                }
+            }
+        } else {
+            ok = projectOne(entity, part, px, py, worldPoint);
+        }
+        if (!ok) return false;
+        if (silentMode) {
+            worldPoint = ApplySilentSpread(worldPoint, status.cameraPosition, config, spreadNow);
+            if (!parts::Finite(worldPoint)) return false;
+            float sx = 0.0f;
+            float sy = 0.0f;
+            if (!game.WorldToScreen(worldPoint, width, height, sx, sy)) return false;
+            if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
+            px = sx;
+            py = sy;
+        }
         return true;
     };
 
@@ -304,18 +576,31 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     float bestScreenX = 0.0f;
     float bestScreenY = 0.0f;
     float bestDistance = 0.0f;
+    const Entity* nearest = nullptr;
+    float nearestDist = 0.0f;
 
-    if (config.aimSticky && m_stickyModel != 0) {
+    if (sticky && m_stickyModel != 0) {
         for (const Entity& entity : game.Entities()) {
             if (entity.model != m_stickyModel) continue;
             if (!Usable(game, entity)) break;
-            if (config.aimTeamCheck && !TeamAllows(game, entity)) break;
+            if (teamCheck && !TeamAllows(game, entity)) break;
+            // The sticky path has to apply the same per-target filters as the main loop, or a
+            // held target that drops below the health threshold or is added to the friend list
+            // stays locked until it dies.
+            if (healthCheck && entity.health < config.aimMinHealth) break;
+            if (m_friends != nullptr && !entity.name.empty() && m_friends->IsFriend(entity.name)) break;
             float px = 0.0f;
             float py = 0.0f;
             Vec3 point{};
             if (!project(entity, px, py, point)) break;
+            if (visCheck && !game.LineOfSight(point, entity)) break;
             const float dist = std::hypot(px - cursorX, py - cursorY);
-            if (dist > fov) break;
+            // Silent aim keeps a target while any body part is inside the ring, like the
+            // reference loop's targetInFov check; the other modes gate on the aim part itself.
+            if (dist > fov &&
+                !(silentMode && AnyPartInFov(game, entity, width, height, cursorX, cursorY, fov))) {
+                break;
+            }
             best = &entity;
             bestPoint = point;
             bestScreenX = px;
@@ -328,15 +613,23 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     if (best == nullptr) {
         for (const Entity& entity : game.Entities()) {
             if (!Usable(game, entity)) continue;
-            if (config.aimTeamCheck && !TeamAllows(game, entity)) continue;
-            if (config.aimHealthCheck && entity.health < config.aimMinHealth) continue;
+            if (teamCheck && !TeamAllows(game, entity)) continue;
+            if (healthCheck && entity.health < config.aimMinHealth) continue;
             if (m_friends != nullptr && !entity.name.empty() && m_friends->IsFriend(entity.name)) continue;
             float px = 0.0f;
             float py = 0.0f;
             Vec3 point{};
             if (!project(entity, px, py, point)) continue;
+            if (visCheck && !game.LineOfSight(point, entity)) continue;
             const float dist = std::hypot(px - cursorX, py - cursorY);
-            if (dist > fov) continue;
+            if (nearest == nullptr || dist < nearestDist) {
+                nearest = &entity;
+                nearestDist = dist;
+            }
+            if (dist > fov &&
+                !(silentMode && AnyPartInFov(game, entity, width, height, cursorX, cursorY, fov))) {
+                continue;
+            }
             if (best == nullptr || dist < bestDistance) {
                 best = &entity;
                 bestPoint = point;
@@ -348,15 +641,39 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     }
 
     if (best == nullptr) {
+        char searchBuffer[256];
+        if (nearest != nullptr) {
+            std::snprintf(searchBuffer, sizeof(searchBuffer),
+                          "no target in fov %.0f: nearest %s at %.0f px (teamCheck=%d teamKnown=%d)",
+                          fov, nearest->name.c_str(), nearestDist, teamCheck ? 1 : 0,
+                          nearest->teamKnown ? 1 : 0);
+        } else {
+            std::snprintf(searchBuffer, sizeof(searchBuffer),
+                          "no target in fov %.0f: no enemy projected (teamCheck=%d)", fov,
+                          teamCheck ? 1 : 0);
+        }
+        m_searchNote = searchBuffer;
         g_state = "no target in fov";
         m_stickyModel = 0;
         m_armedModel = 0;
+        m_weightedParts.clear();
         CameraRelease(game);
         SilentDisarm(game, true);
+        ResetSilentHealth();
         m_humanizer.Reset();
         return;
     }
-    m_stickyModel = config.aimSticky ? best->model : 0;
+    m_stickyModel = sticky ? best->model : 0;
+    m_targetScreenX = bestScreenX;
+    m_targetScreenY = bestScreenY;
+    m_targetScreenValid = true;
+    {
+        char searchBuffer[160];
+        std::snprintf(searchBuffer, sizeof(searchBuffer),
+                      "target %s at %.0f px (fov %.0f, part %d)", best->name.c_str(), bestDistance,
+                      fov, partFor(*best));
+        m_searchNote = searchBuffer;
+    }
 
     // One settle tick on a new target, skipped in instant mode (the first tick already fires) and
     // in silent mode (there is no cursor pull to settle).
@@ -383,16 +700,19 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
         // point instead, so it works on a client that never exposes the service.
         const bool usesMouse = method == kSilentLegacy || method == kSilentExperimental;
 
-        if (method == kSilentRedirection) {
-            // Redirection turns the view for the duration of the click instead of moving the point
-            // the shot is taken from. Click-triggered and visibly not silent, which is why it is a
-            // separate method instead of a fallback.
+        // Camera-aimed click shot: write the aimed camera CFrame for 12 ms around the left-button
+        // edge and count the window. Redirection uses it directly; Rotation falls back to it when
+        // the camera has no "Part" child carrying the basis primitive.
+        auto clickCameraShot = [&](const char* label) {
             SilentDisarm(game, true);
             const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
             const bool click = lmb && !m_lmbWasDown;
             m_lmbWasDown = lmb;
             if (!click) {
-                g_state = lmb ? "silent: redirection held" : "silent: redirection ready";
+                static char idleBuffer[128];
+                std::snprintf(idleBuffer, sizeof(idleBuffer), "silent: %s %s", label,
+                              lmb ? "held" : "ready");
+                g_state = idleBuffer;
                 return;
             }
             if (!RollChancePercent(config.aimHitChance)) {
@@ -401,10 +721,19 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
             }
             if (!SilentCameraShot(game, bestPoint)) return;
             m_silentWindows.fetch_add(1, std::memory_order_relaxed);
-            static char flashBuffer[128];
-            std::snprintf(flashBuffer, sizeof(flashBuffer), "redirected shot %s (%.0f px)",
+            static char flashBuffer[160];
+            std::snprintf(flashBuffer, sizeof(flashBuffer), "redirected shot [%s] %s (%.0f px)", label,
                           best->name.c_str(), bestDistance);
             g_state = flashBuffer;
+        };
+
+        if (method == kSilentRedirection) {
+            // Redirection turns the view for the duration of the click instead of moving the point
+            // the shot is taken from. Click-triggered and visibly not silent, which is why it is a
+            // separate method instead of a fallback.
+            ObserveSilentHealth(game, *best, bestPoint,
+                                static_cast<double>(GetTickCount64()) * 0.001);
+            clickCameraShot("redirection");
             return;
         }
 
@@ -426,13 +755,55 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
             g_state = "silent: no write access";
             return;
         }
-        if (config.silentRequireKey && (GetAsyncKeyState(config.aimKey) & 0x8000) == 0) {
+        if (!SilentKeyActive(config)) {
             SilentDisarm(game, true);
-            g_state = "silent: hold the aim key";
+            g_state = SilentKeyIdleText(config.silentKeyMode);
             return;
         }
+        // Matcha's self-projectile exclusion: its silent-aim tick compares the equipped tool's
+        // name against `Bow` and `Crossbow` and treats those two differently from hitscan tools.
+        // What its branch body does is not readable, so this stands the pin down instead of
+        // guessing: a projectile's own flight decides the hit, and writing a shot point for it is
+        // at best useless. Switchable in the panel, and the state line says which tool it saw.
+        if (config.silentSkipProjectiles) {
+            const std::string& tool = game.LocalToolName();
+            if (tool == "Bow" || tool == "Crossbow") {
+                SilentDisarm(game, true);
+                static char projectileBuffer[128];
+                std::snprintf(projectileBuffer, sizeof(projectileBuffer),
+                              "silent: %s equipped, projectile tool - standing down", tool.c_str());
+                g_state = projectileBuffer;
+                m_silentNote = "projectile tool filter: silent aim does nothing while a Bow or "
+                               "Crossbow is held (Matcha's tick compares these two names)";
+                return;
+            }
+        }
+        // Hit confirmation from the pinned target's health, the reference silent loop's
+        // health-drop block: a drop on this target while silent aim is active on it is the clip
+        // landing. Queued here; the app feeds it into the hit sound, hit marker and tracer.
+        ObserveSilentHealth(game, *best, bestPoint, static_cast<double>(GetTickCount64()) * 0.001);
         m_silentReal[0] = cursorX;
         m_silentReal[1] = cursorY;
+        if (method == kSilentRotation) {
+            // Matcha's own write. No mouse field, no camera, no view movement: the basis goes into
+            // the camera "Part" child's primitive rotation block (`part + 0x178`, then `+0xB0`).
+            // Held for as long as a target is kept, like its per-frame broadcast, and restored by
+            // SilentDisarm when the pin stops. When the camera has no such child the lookup says
+            // why and the method falls back to the camera CFrame block on the click edge.
+            std::string basisReason;
+            const uintptr_t cameraPrimitive = game.CameraBasisPrimitive(&basisReason);
+            if (cameraPrimitive == 0) {
+                clickCameraShot("rotation -> camera CFrame");
+                m_silentNote = "rotation target missing (" + basisReason +
+                               "); fallen back to the camera CFrame click write";
+                return;
+            }
+            if (!SilentBasis(game, config, *best, bestPoint, cameraPrimitive)) {
+                SilentDisarm(game, true);
+                return;
+            }
+            return;
+        }
         if (method == kSilentForcedMagicBullet) {
             // The camera's viewport point: the other place the client turns into a shot ray. It is
             // resolved and written with the same identity rule as MousePosition.
@@ -580,13 +951,22 @@ void Aimbot::Tick(Game& game, const Config& config, HWND window, bool running) {
     }
 
     // Instant means the whole remaining offset is sent this tick; smoothing and easing are ignored.
-    const float smooth = std::clamp(config.aimSmooth, 1.0f, 40.0f);
-    const float fraction = config.aimInstant
-                               ? 1.0f
-                               : std::clamp(Ease(std::clamp(config.aimEaseStyle, 0, 10), 1.0f / smooth),
-                                            0.0f, 1.0f);
-    float stepX = deltaX * fraction;
-    float stepY = deltaY * fraction;
+    // The Smoothness card splits the divisor per axis: X (aimSmooth) scales the horizontal step
+    // and Y (aimSmoothY) the vertical one, so a diagonal pull can be made asymmetric.
+    // Smoothness card -> Enabled: off makes both divisors 1 (no smoothing) without losing the
+    // saved X/Y values.
+    const float smoothX = config.aimSmoothOn ? std::clamp(config.aimSmooth, 1.0f, 40.0f) : 1.0f;
+    const float smoothY = config.aimSmoothOn ? std::clamp(config.aimSmoothY, 1.0f, 40.0f) : 1.0f;
+    const int ease = std::clamp(config.aimEaseStyle, 0, 10);
+    // Aimbot Sensitivity (reference default 0.30): 0.30 is neutral (x1.0); the slider scales the
+    // smoothed step, so 0.15 is half speed and 0.60 is double.
+    const float sensitivity = config.aimSensitivity > 0.01f ? config.aimSensitivity / 0.30f : 1.0f;
+    const float fractionX =
+        config.aimInstant ? 1.0f : std::clamp(Ease(ease, 1.0f / smoothX) * sensitivity, 0.0f, 1.0f);
+    const float fractionY =
+        config.aimInstant ? 1.0f : std::clamp(Ease(ease, 1.0f / smoothY) * sensitivity, 0.0f, 1.0f);
+    float stepX = deltaX * fractionX;
+    float stepY = deltaY * fractionY;
 
     const float humanize = std::clamp(config.aimHumanize, 0.0f, 50.0f);
     if (humanize > 0.0f) {
@@ -661,6 +1041,13 @@ void Aimbot::SilentWriterLoop() {
     //     build and pinning it aims nothing, so the loop disarms instead of writing into it.
     bool suppressed = false;
     bool wasDown = false;
+    // The aimed pair is held only around the click edge. Writing it for as long as a target is
+    // selected is what dragged the camera around on the live client: this field is read by the
+    // same input path the view uses, so a permanently pinned value turns the picture. A window of
+    // a few frames around the press is enough for the shot, which reads the field once.
+    constexpr ULONGLONG kPinWindowMs = 120;
+    ULONGLONG pinUntil = 0;
+    bool pinned = false;
     while (m_silentRun.load(std::memory_order_relaxed)) {
         uintptr_t base = 0;
         uintptr_t address = 0;
@@ -707,12 +1094,32 @@ void Aimbot::SilentWriterLoop() {
             continue;
         }
 
-            const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if (cameraBase) {
+            // Magic-Bullet viewport pair: held for as long as the tick keeps this armed. On this
+            // build the field is viewport-sized engine state that does not follow the cursor
+            // (probe 2026-12-20: constant 1920,1080 while the cursor moved with the window
+            // focused), so holding it does not move the view; the client samples it when a
+            // weapon builds its shot ray, which is the published Viewport technique (Foulz:
+            // hold while active + target, restore to (dims.x, dims.y) when either goes away).
+            float back[2]{};
+            const bool already = ReadValue(*m_silentGame, address, kind, back) &&
+                                 std::fabs(back[0] - value[0]) < 0.01f &&
+                                 std::fabs(back[1] - value[1]) < 0.01f;
+            if (!already && !WriteValue(*m_silentGame, address, kind, value)) {
+                std::lock_guard<std::mutex> lock(m_silentWrite.mutex);
+                m_silentWrite.active = false;
+            }
+            Sleep(1);
+            continue;
+        }
+        const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        const ULONGLONG now = GetTickCount64();
         if (down && !wasDown) {
             const bool pass = RollChancePercent(chance);
             m_silentClickResult.store(pass ? 1 : 0, std::memory_order_relaxed);
             if (pass) m_silentWindows.fetch_add(1, std::memory_order_relaxed);
             suppressed = !pass;
+            pinUntil = now + kPinWindowMs;
             if (suppressed) {
                 // A missed roll has to leave the shot where the player pointed it: the real
                 // position goes back before the client reads the field for this click.
@@ -728,15 +1135,21 @@ void Aimbot::SilentWriterLoop() {
         if (!down && wasDown) suppressed = false;
         wasDown = down;
 
-        if (!suppressed) {
-            // The field is written while the target is held, not only while the button is down, so
-            // the intended point is already in place when the press is processed. Skip the write
-            // when the field still holds our pair: nothing updates the field except real input.
+        const bool pin = !suppressed && (down || now < pinUntil);
+        if (pin) {
+            // Skip the write when the field still holds our pair: nothing else updates it between
+            // two passes except real input.
             float back[2]{};
             const bool already = ReadValue(*m_silentGame, address, kind, back) &&
                                  std::fabs(back[0] - value[0]) < 0.01f &&
                                  std::fabs(back[1] - value[1]) < 0.01f;
             if (!already) WriteValue(*m_silentGame, address, kind, value);
+            pinned = true;
+        } else if (pinned) {
+            // Hand the field back the moment the window closes, so the view keeps following the
+            // real mouse instead of staying on the last aim point.
+            WriteValue(*m_silentGame, address, kind, restore);
+            pinned = false;
         }
         // Pacer: 1 ms while the fire button is down so the burst cannot be undone between writes,
         // 8 ms otherwise (the field survives untouched, so this is only about reacting to a moved
@@ -906,7 +1319,7 @@ bool Aimbot::CameraStep(Game& game, const Config& config, const Vec3& point, con
     // Smoothing advances the virtual look direction once per tick, exactly like the mouse step, so
     // the same value means "same speed" in both modes. Instant writes the target direction for
     // this tick, and the writer thread puts it in memory immediately.
-    const float smooth = std::clamp(config.aimSmooth, 1.0f, 40.0f);
+    const float smooth = config.aimSmoothOn ? std::clamp(config.aimSmooth, 1.0f, 40.0f) : 1.0f;
     const float fraction = config.aimInstant
                                ? 1.0f
                                : std::clamp(Ease(std::clamp(config.aimEaseStyle, 0, 10), 1.0f / smooth),
@@ -961,6 +1374,36 @@ bool Aimbot::CameraStep(Game& game, const Config& config, const Vec3& point, con
                          sizeof(frame));
     }
     return true;
+}
+
+bool Aimbot::SilentKeyActive(const Config& config) {
+    const int mode = std::clamp(config.silentKeyMode, 0, 3);
+    const double now = static_cast<double>(GetTickCount64()) * 0.001;
+    const bool down = config.aimKey > 0 && config.aimKey < 256 &&
+                      (GetAsyncKeyState(config.aimKey) & 0x8000) != 0;
+    const bool pressed = down && !m_silentKeyDown;
+    m_silentKeyDown = down;
+    switch (mode) {
+        case 1:  // hold
+            return down;
+        case 2:  // always - Matcha drives the aim on its own schedule in this mode
+            return true;
+        case 3:  // click - one 150 ms window per press
+            if (pressed) m_silentClickUntil = now + 0.15;
+            return m_silentClickUntil >= 0.0 && now < m_silentClickUntil;
+        default:  // toggle
+            if (pressed) m_silentToggleOn = !m_silentToggleOn;
+            return m_silentToggleOn;
+    }
+}
+
+const char* Aimbot::SilentKeyIdleText(int mode) {
+    switch (std::clamp(mode, 0, 3)) {
+        case 1: return "silent: hold the aim key";
+        case 2: return "silent: idle";
+        case 3: return "silent: press the key for one shot";
+        default: return "silent: toggled off (press the key)";
+    }
 }
 
 bool Aimbot::RollChancePercent(int chance) {
@@ -1149,17 +1592,13 @@ bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, flo
         m_silentNote = savedNote;
     }
 
-    const float value[2] = {screenX, screenY};
-    if (!WriteValue(game, address, m_silentKind, value)) {
-        SilentDisarm(game, true);
-        g_state = "silent: MousePosition write failed";
-        m_silentNote = "the resolved field refused the write (object changed or write gate)";
-        return false;
-    }
-
-    // Publish to the writer thread only after the direct write worked, so a client that rejects
-    // the page never gets a loop hammering it. The chance is stored here, next to the value it
-    // applies to, so a config change mid-hold cannot desynchronise the two.
+    // Publish the aimed pair to the writer thread, which is the only thing that writes it: the
+    // value is burst in on the left-button edge and held for the click window, because this
+    // field is read by the input path the view uses and a value left in it between clicks
+    // drags the camera. The field was just read and range-checked above, and the writer's
+    // WriteTag::Silent gate re-proves the owning object on every write, so arming does not
+    // need a test write. The chance is stored next to the value it applies to, so a config
+    // change mid-hold cannot desynchronise the two.
     {
         std::lock_guard<std::mutex> lock(m_silentWrite.mutex);
         m_silentWrite.base = base;
@@ -1181,7 +1620,119 @@ bool Aimbot::SilentArm(Game& game, float width, float height, float cursorX, flo
     return true;
 }
 
+// Matcha's silent aim does not write a mouse field or the camera at all. Its consumer at
+// 0x14209ee8a reads the published aim point, builds a nine-float basis and writes it with
+// NtWriteVirtualMemory into `ReadPtr(instance + 0x178) + 0xB0` - BasePart.Primitive, then the
+// primitive's rotation block. The first part is exactly our RbxOffsets::BasePartPrimitive (0x178)
+// and the second exactly RbxOffsets::PrimitiveRotation (0xB0), both already measured on this
+// build. The instance is the Camera's child named "Part" (Game::CameraBasisPrimitive); the
+// caller passes its primitive here and uses the camera CFrame block instead when it is 0.
+//
+// What is derived and what is measured is spelled out in the header next to the declaration.
+bool Aimbot::SilentBasis(Game& game, const Config& config, const Entity& target,
+                         const Vec3& point, uintptr_t primitive) {
+    if (!game.CanWrite()) {
+        g_state = "silent rotation: no write access";
+        return false;
+    }
+    if (primitive == 0 || !game.PrimitiveIsLive(primitive)) {
+        g_state = "silent rotation: no live part to write";
+        return false;
+    }
+
+    // The point Matcha subtracts from is the part's own position, read out of the primitive so the
+    // two numbers come from the same object that is about to be written.
+    Vec3 partPosition{};
+    if (!game.ReadVec3(primitive + RbxOffsets::PrimitivePosition, partPosition) ||
+        !parts::Finite(partPosition)) {
+        g_state = "silent rotation: part position unreadable";
+        return false;
+    }
+
+    // A Roblox primitive's rotation slot holds a CFrame rotation as three *columns*: right, up,
+    // back. Back has to point from the aim point to the part, so the part's LookVector (-Z) ends up
+    // on the target.
+    Vec3 back = partPosition - point;
+    if (!Normalize(back)) {
+        g_state = "silent rotation: zero-length aim direction";
+        return false;
+    }
+
+    // Matcha's consumer writes the direction into the third column and derives the first from
+    // xmm14 (zeroed in the image) and the constant 0x3c23d70a (0.01f) in the middle column. Those
+    // nine floats are not a rotation matrix: the columns are neither unit nor orthogonal, and
+    // writing them into a CFrame slot is exactly what rolled and flipped the rendered view. This
+    // builds the frame the slot expects instead, with the same direction in the same column.
+    Vec3 right = Cross(Vec3{0.0f, 1.0f, 0.0f}, back);
+    if (!Normalize(right)) {
+        // Looking straight up or down: any perpendicular works, the back column is what matters.
+        right = Cross(Vec3{1.0f, 0.0f, 0.0f}, back);
+        if (!Normalize(right)) {
+            g_state = "silent rotation: degenerate basis";
+            return false;
+        }
+    }
+    Vec3 up = Cross(back, right);
+    if (!Normalize(up)) {
+        g_state = "silent rotation: degenerate basis";
+        return false;
+    }
+
+    m_basisRestoreEnabled = config.silentBasisRestore;
+    const float record[9] = {
+        right.x, right.y, right.z,
+        up.x,    up.y,    up.z,
+        back.x,  back.y,  back.z,
+    };
+
+    // Save the untouched block once per primitive, so the undo is the real value and never the
+    // matrix this feature itself wrote one tick earlier. If the target primitive changed while a
+    // pin was live, the previous one is restored first instead of being left rotated.
+    if (m_basisPrimitive != primitive) {
+        if (m_basisPrimitive != 0 && m_basisSaved && m_basisRestoreEnabled &&
+            game.PrimitiveIsLive(m_basisPrimitive)) {
+            game.WritePrimitiveField(Game::WriteTag::SilentRotation, m_basisPrimitive,
+                                     RbxOffsets::PrimitiveRotation, m_basisOriginal,
+                                     sizeof(m_basisOriginal));
+        }
+        m_basisPrimitive = primitive;
+        m_basisSaved = game.ReadBytes(primitive + RbxOffsets::PrimitiveRotation, m_basisOriginal,
+                                     sizeof(m_basisOriginal));
+    }
+
+    if (!game.WritePrimitiveField(Game::WriteTag::SilentRotation, primitive,
+                                  RbxOffsets::PrimitiveRotation, record, sizeof(record))) {
+        g_state = "silent rotation: write refused (object changed)";
+        return false;
+    }
+
+    static char basisBuffer[160];
+    std::snprintf(basisBuffer, sizeof(basisBuffer),
+                  "silent rotation pinning %s (%.0f px) -> primitive %p+0x%X",
+                  target.name.c_str(), Length(target.center - point),
+                  reinterpret_cast<void*>(primitive),
+                  static_cast<unsigned>(RbxOffsets::PrimitiveRotation));
+    g_state = basisBuffer;
+        m_silentNote =
+        "rotation: camera \"Part\" child -> BasePart.Primitive (0x178) -> 36-byte basis at "
+        "Primitive.Rotation (0xB0), Matcha's write destination";
+    m_silentWindows.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 void Aimbot::SilentDisarm(Game& game, bool writeBack) {
+    // The rotation write has its own undo and its own early-out: it is a different destination and
+    // must be restored even when no mouse field is armed.
+    if (m_basisPrimitive != 0) {
+        if (writeBack && m_basisRestoreEnabled && m_basisSaved && game.CanWrite() &&
+            game.PrimitiveIsLive(m_basisPrimitive)) {
+            game.WritePrimitiveField(Game::WriteTag::SilentRotation, m_basisPrimitive,
+                                     RbxOffsets::PrimitiveRotation, m_basisOriginal,
+                                     sizeof(m_basisOriginal));
+        }
+        m_basisPrimitive = 0;
+        m_basisSaved = false;
+    }
     if (!m_silentMouseActive) return;
     m_silentMouseActive = false;
     const uintptr_t address = m_silentMouseAddress;
@@ -1271,15 +1822,13 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
             g_state = "silent: viewport field unreadable";
             return false;
         }
-        // The pair's coordinate space is the camera's own viewport size, kept as a float Vector2
-        // right behind it at +0x2C4 (1920, 1080 measured on this client). Reading it here keeps the
-        // encoding independent of the window rect and of the top-bar inset.
+        // The pair's coordinate space is the render viewport size: the reference silent loop reads
+        // it from the visual engine (`visualengine.get_dimensions()`), which Game::ViewportSize
+        // reads at VisualEngine+0xB10 with the camera's own clone at Camera+0x2C4 as the fallback.
+        // The window rect is only the last resort, so neither the window placement nor a top-bar
+        // inset can change the encoding.
         float dims[2]{};
-        const bool haveDims =
-            game.ReadBytes(camera + RbxOffsets::CameraViewportSize, dims, sizeof(dims)) &&
-            std::isfinite(dims[0]) && std::isfinite(dims[1]) && dims[0] >= 320.0f &&
-            dims[1] >= 240.0f && dims[0] <= 8192.0f && dims[1] <= 8192.0f;
-        if (!haveDims) {
+        if (!game.ViewportSize(dims[0], dims[1])) {
             dims[0] = width;
             dims[1] = height;
         }
@@ -1306,10 +1855,23 @@ bool Aimbot::SilentViewportArm(Game& game, float width, float height, float curs
         // refused instead of written into.
         const bool atRest = std::fabs(static_cast<float>(fieldX) - dims[0]) <= 8.0f &&
                             std::fabs(static_cast<float>(fieldY) - dims[1]) <= 8.0f;
-        const bool ours = m_silentWrite.active && m_silentWrite.camera &&
-                          std::fabs(static_cast<float>(fieldX) - m_silentWrite.value[0]) <= 1.0f &&
-                          std::fabs(static_cast<float>(fieldY) - m_silentWrite.value[1]) <= 1.0f;
-        if (!atRest && !ours) {
+        // The cursor-shaped state some builds keep here: 2*(dims - cursor), the inverse of the
+        // encoding this function writes. With the cursor centred that degenerates to (dims.x,
+        // dims.y), the state measured on this build. Accepting it keeps the identity check from
+        // refusing a field the engine is actively driving from the cursor.
+        const float cursorViewX = cursorX * (dims[0] / std::max(width, 1.0f));
+        const float cursorViewY = cursorY * (dims[1] / std::max(height, 1.0f));
+        const bool cursorShaped =
+            std::fabs(static_cast<float>(fieldX) - 2.0f * (dims[0] - cursorViewX)) <= 2.0f &&
+            std::fabs(static_cast<float>(fieldY) - 2.0f * (dims[1] - cursorViewY)) <= 2.0f;
+        bool ours = false;
+        {
+            std::lock_guard<std::mutex> lock(m_silentWrite.mutex);
+            ours = m_silentWrite.active && m_silentWrite.camera &&
+                   std::fabs(static_cast<float>(fieldX) - m_silentWrite.value[0]) <= 1.0f &&
+                   std::fabs(static_cast<float>(fieldY) - m_silentWrite.value[1]) <= 1.0f;
+        }
+        if (!atRest && !cursorShaped && !ours) {
             m_viewMismatchAt = nowSeconds;
             g_state = "silent: viewport field is not at rest";
             static char viewBad[352];

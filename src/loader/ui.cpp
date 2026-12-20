@@ -37,27 +37,39 @@ std::string Narrow(const std::wstring& text) {
     return out;
 }
 
-// The Eye of Providence mark, drawn the same way the overlay HUD draws it, so the loader and the
-// in-game pill carry the same emblem without depending on a texture.
+// The Mocha cup mark, drawn the same way the overlay HUD draws it, so the loader and the in-game
+// pill carry the same glyph without depending on a texture.
 void DrawEmblem(ImDrawList* draw, ImVec2 center, float radius, ImU32 line, ImU32 fill) {
+    (void)fill;
     const float r = std::max(radius, 3.0f);
-    draw->AddTriangle(ImVec2(center.x, center.y - r),
-                      ImVec2(center.x - r * 0.94f, center.y + r * 0.68f),
-                      ImVec2(center.x + r * 0.94f, center.y + r * 0.68f), line, 1.4f);
+    const float stroke = std::max(r * 0.085f, 1.1f);
+    auto P = [&](float u, float v) {
+        return ImVec2(center.x + (u - 0.5f) * 2.0f * r, center.y + (v - 0.5f) * 2.0f * r);
+    };
 
-    const ImVec2 eyeLeft(center.x - r * 0.50f, center.y + r * 0.10f);
-    const ImVec2 eyeRight(center.x + r * 0.50f, center.y + r * 0.10f);
     draw->PathClear();
-    draw->PathLineTo(eyeLeft);
-    draw->PathBezierCubicCurveTo(ImVec2(center.x - r * 0.20f, center.y - r * 0.28f),
-                                 ImVec2(center.x + r * 0.20f, center.y - r * 0.28f), eyeRight, 0);
-    draw->PathStroke(line, 0, 1.3f);
+    draw->PathLineTo(P(0.235f, 0.420f));
+    draw->PathLineTo(P(0.255f, 0.660f));
+    draw->PathBezierCubicCurveTo(P(0.275f, 0.790f), P(0.645f, 0.790f), P(0.665f, 0.660f));
+    draw->PathLineTo(P(0.685f, 0.420f));
+    draw->PathStroke(line, 0, stroke);
+    draw->AddLine(P(0.235f, 0.420f), P(0.685f, 0.420f), line, stroke);
+
     draw->PathClear();
-    draw->PathLineTo(eyeLeft);
-    draw->PathBezierCubicCurveTo(ImVec2(center.x - r * 0.20f, center.y + r * 0.46f),
-                                 ImVec2(center.x + r * 0.20f, center.y + r * 0.46f), eyeRight, 0);
-    draw->PathStroke(line, 0, 1.3f);
-    draw->AddCircleFilled(ImVec2(center.x, center.y + r * 0.08f), r * 0.16f, fill);
+    draw->PathArcTo(P(0.700f, 0.545f), 0.105f * 2.0f * r, -1.361f, 1.361f, 16);
+    draw->PathStroke(line, 0, stroke);
+
+    const float steamX[2] = {0.385f, 0.535f};
+    for (float sx : steamX) {
+        draw->PathClear();
+        for (int step = 0; step <= 16; ++step) {
+            const float t = static_cast<float>(step) / 16.0f;
+            const float y = 0.340f - t * 0.230f;
+            const float x = sx + 0.026f * std::sin(t * 6.2831853f);
+            draw->PathLineTo(P(x, y));
+        }
+        draw->PathStroke(line, 0, stroke);
+    }
 }
 
 void SectionLabel(const char* text) {
@@ -149,7 +161,7 @@ void Launch(State& state) {
         return;
     }
     if (!state.overlayPresent) {
-        state.status = L"roblox_external.exe is not next to the loader";
+        state.status = L"mocha.exe is not next to the loader";
         state.statusBad = true;
         return;
     }
@@ -237,7 +249,7 @@ bool Draw(State& state) {
                    ImGui::GetColorU32(kAccentBright), ImGui::GetColorU32(kAccentBright));
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 1.30f,
                       ImVec2(origin.x + 38.0f, origin.y + 3.0f),
-                      ImGui::GetColorU32(kTextPrimary), "ILLUMINATI");
+                      ImGui::GetColorU32(kTextPrimary), "MOCHA");
         draw->AddText(ImVec2(origin.x + 39.0f, origin.y + 26.0f),
                       ImGui::GetColorU32(kTextFaint), "external loader");
         ImGui::Dummy(ImVec2(0.0f, 44.0f));
@@ -261,7 +273,7 @@ bool Draw(State& state) {
     }
     ImGui::SameLine(0.0f, gap);
     if (ModeCard("##mode_kernel", "KERNEL MODE", "DRIVER",
-                 "IOCTL to \\\\.\\Illuminati for reads\nand writes; module base straight from\n"
+                 "IOCTL to \\\\.\\Mocha for reads\nand writes; module base straight from\n"
                  "the kernel, so no target handle.\nNeeds the driver loaded.",
                  state.mode == Loader::Mode::Kernel, state.probe.present, cardSize)) {
         state.mode = Loader::Mode::Kernel;
@@ -290,7 +302,7 @@ bool Draw(State& state) {
     if (state.overlayPresent) {
         ImGui::TextColored(kTextMuted, "%s", Narrow(state.overlayPath).c_str());
     } else {
-        ImGui::TextColored(kBad, "roblox_external.exe not found next to the loader");
+        ImGui::TextColored(kBad, "mocha.exe not found next to the loader");
     }
 
     // ---- footer ------------------------------------------------------------------------------

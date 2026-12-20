@@ -77,7 +77,7 @@ int RunDiag(const DiagRequest& request) {
         return 1;
     }
     const std::string path =
-        request.path.empty() ? "roblox_external_diagnostics.txt" : request.path;
+        request.path.empty() ? "mocha_diagnostics.txt" : request.path;
     const bool written = app.DumpState(path, request.seconds);
     std::printf("%s: %s\n", written ? "wrote" : "could not write", path.c_str());
     return written ? 0 : 1;

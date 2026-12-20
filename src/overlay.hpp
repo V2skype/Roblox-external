@@ -48,8 +48,16 @@ private:
     ID3D11Texture2D* m_frame = nullptr;
     ID3D11RenderTargetView* m_rtv = nullptr;
     ID3D11Texture2D* m_readback = nullptr;
+    // Small staging texture sized to the presented box: only the dirty rectangle is read back
+    // instead of mapping the whole client-sized surface every frame.
+    ID3D11Texture2D* m_stage = nullptr;
+    int m_stageWidth = 0;
+    int m_stageHeight = 0;
 
     HDC m_memoryDc = nullptr;
+    // Screen DC kept for the lifetime of the overlay: Present() used to call GetDC/ReleaseDC on
+    // the desktop every frame, which is a kernel round trip per present.
+    HDC m_screenDc = nullptr;
     HBITMAP m_dib = nullptr;
     void* m_dibBits = nullptr;
 

@@ -128,12 +128,12 @@ void Init() {
     }
     if (directory.empty()) directory = L".\\";
 
-    const std::wstring file = directory + L"roblox_external_crash.log";
+    const std::wstring file = directory + L"mocha_crash.log";
     // Keep the previous run instead of truncating it. The log used to be opened "wb", so starting
     // the tool once after a crash (or running --diag) destroyed the only record of where the last
     // run stopped. The older file is rotated once; a second start does not overwrite .prev.
-    const std::wstring previous = directory + L"roblox_external_crash.prev.log";
-    const std::wstring keep = directory + L"roblox_external_crash.prev2.log";
+    const std::wstring previous = directory + L"mocha_crash.prev.log";
+    const std::wstring keep = directory + L"mocha_crash.prev2.log";
     DeleteFileW(keep.c_str());
     MoveFileW(previous.c_str(), keep.c_str());
     MoveFileW(file.c_str(), previous.c_str());

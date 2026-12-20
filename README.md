@@ -1,4 +1,4 @@
-# roblox-external
+# Mocha
 
 External overlay for the Roblox Windows client with movement, ESP and aimbot. C++20, MSVC, x64,
 Direct3D 11 + Dear ImGui.
@@ -114,10 +114,14 @@ startup from `offsets.live.ini` next to the exe, and there are two ways to get t
   value that disagrees).
 - **`rbxdump.exe`** (`tools/rbxdump.cpp`) — with the game running, it attaches read-only, finds
   the VisualEngine by scanning the module's writable sections for the object holding a 4×4 view
-  matrix, walks the DataModel → Workspace → Camera → Players → Humanoid chain by class name,
-  verifies every value by reading it back, prints each with a state
-  (`verified` / `rediscovered` / `compiled` / `missing`) and writes `offsets.live.ini` plus
-  `offsets.dumped.hpp`. `--check-ini` parses and prints a table without touching a process.
+  matrix, walks the VisualEngine → DataModel holder → DataModel → Workspace → Camera → Players →
+  MouseService → Humanoid chain by class name, verifies every value by reading it back, prints
+  each with a state (`verified` / `rediscovered` / `compiled` / `missing`) and writes
+  `offsets.live.ini` plus `offsets.dumped.hpp`. It also checks the silent-aim fields: the camera
+  CFrame, `CameraType`, the packed viewport point against the camera's own viewport size, the
+  `MouseService` → `InputObject` pointer and the cursor pair (compared with the real cursor while
+  Roblox is the foreground window). `--check-ini` parses and prints a table without touching a
+  process.
 
 The loader (`src/live_offsets.cpp`) applies the file only when its `build=` equals the attached
 client's build id, range-checks every key, and rejects the whole file if any line is bad, so two
@@ -284,14 +288,14 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --parallel
 ```
 
-Outputs: `build/Release/roblox_external.exe` (overlay), `build/Release/rbxscan.exe`
+Outputs: `build/Release/mocha.exe` (overlay), `build/Release/mocha_quick.exe` (lean quick panel), `build/Release/mocha_loader.exe` (launcher), `build/Release/rbxscan.exe`
 (memory scanner used to verify the chain) and `build/Release/rbxdump.exe` (offset rediscovery,
 writes `offsets.live.ini`). `offsets.live.ini` from the repo root is copied next to the overlay.
 
 ## Usage
 
 1. Start the client and enter a game (the humanoid only exists in a game).
-2. Run `roblox_external.exe` as administrator. The process handle requires the elevation; run
+2. Run `mocha.exe` as administrator. The process handle requires the elevation; run
    unelevated and the panel reports the handle as denied.
 3. Status tab: `Build` must be green, or `Table` names a table for that build. If both are red,
    run `rbxdump.exe` with the game still open and restart the overlay.
@@ -308,7 +312,7 @@ writes `offsets.live.ini`). `offsets.live.ini` from the repo root is copied next
 7. Settings → Unload saves the ini, restores movement and tears the overlay down. The same teardown
    runs on its own within about two seconds after the client exits.
 
-Config lives next to the exe as `roblox_external.ini`.
+Config lives next to the exe as `mocha.ini` (an existing pre-rename `roblox_external.ini` is still read until `mocha.ini` exists).
 
 ## Config keys
 
@@ -338,14 +342,20 @@ ranges on load.
   Walkspeed alone gets kicked, Walkspeed + WalkspeedCheck does not. The option is on by default.
 - The camera CFrame location on this build is unknown (the dump says `0x0` for both Position and
   Rotation), so nothing uses the camera object.
-- `offsets.live.ini` for `version-70bb79661b974de9` is transcribed from a third-party dump, not
-  read back from a live client here. Two values are open: `camera_position` (`0xE4` from that dump
-  versus the `0x1A0` the previous build used) and `std_string_capacity` (`0x18`, libstdc++ SSO
-  layout, not present in the dump). Everything else either matched the old table or is in the
-  unchanged Humanoid/Primitive blocks.
-- `rbxdump` has not yet run against a real client in this session; its slot scan, chain walk and
-  verification paths are therefore untested end to end. `--check-ini` and the failure paths
-  (no client, foreign build, non-Roblox image) are tested.
+- `offsets.live.ini` for `version-70bb79661b974de9` was transcribed from a third-party dump and
+  has since been read back from a live client with `rbxdump` (2026-12-15): the static pointers,
+  the VisualEngine → holder → DataModel chain, Workspace, Camera, Players, LocalPlayer, the view
+  matrix, the camera CFrame (`0xC0` rotation + `0xE4` translation), `CameraType` (`0x120`),
+  `CameraViewport` (`0x284`, rest pair = viewport size), `CameraViewportSize` (`0x2C4`),
+  `MouseServiceInputObject` (`0xE8` → class `InputObject`) and the Humanoid/Primitive blocks all
+  verified. `MouseServiceInputObject2` (`0xF8`) does **not** hold a pointer on this build (it reads
+  `0x3F800000`, the float 1.0), so only `0xE8` is used. The cursor pair at
+  `InputObject + 0xBC` could not be compared with the real cursor in that run because the client
+  was not the foreground window; the dumper reports it as `compiled` with the values it read and
+  asks for a focused rerun.
+- `rbxdump` runs end to end against `version-70bb79661b974de9` (2026-12-15). The cursor check is
+  the one part that needs the game focused with the cursor over the viewport; without that the
+  client does not refresh the field and the report says so instead of guessing.
 - Write access and behaviour are build-specific; a future client may deny handles or reset
   written values.
 - ESP/aimbot were built against the Home screen, which has no characters: the entity list, the box
@@ -397,10 +407,15 @@ rbxdump --check-ini file.ini version-x     # validate as if that build were runn
 
 Order of work: scan the module's writable, non-executable sections for unique pointers into the
 heap; probe each candidate's `+ViewMatrix` for a 4×4 matrix (rows orthogonal, row 3 unit, sane
-vertical scale); take the first candidate that also owns a DataModel (a field pointing at
-something whose class is `DataModel`, or that has a `Workspace`); then walk Workspace → CurrentCamera
-→ Subject → Humanoid and DataModel → Players → LocalPlayer → character by class name. Every field
-is printed with a state:
+vertical scale); take the first candidate that also owns a DataModel (the VisualEngine's
+`+VisualEngineFakeDataModel` field is the holder and the holder's `+FakeDataModelRealDataModel` is
+the DataModel, so the walk goes one field deeper than the VisualEngine itself); then walk
+Workspace → CurrentCamera → Subject → Humanoid and DataModel → Players → LocalPlayer → character
+and DataModel → MouseService → InputObject by class name. `Workspace.World` and
+`World.Primitives` are found by value: a candidate pointer array is accepted only when at least
+half of its sampled entries are Primitives whose size and position are sane and whose `Owner`
+points at a BasePart whose `BasePart.Primitive` points straight back at the Primitive. Every
+field is printed with a state:
 
 | state | meaning |
 | --- | --- |
@@ -411,3 +426,16 @@ is printed with a state:
 
 `missing` on a Humanoid or Primitive field is the cue to check that block in ReClass: those are
 struct layout, so the tool reports rather than guesses a number.
+
+The silent-aim fields are checked against live state rather than only read back:
+
+- `camera_rotation` must be an orthonormal 3×3 whose translation (`+0x24`) equals `camera_position`.
+- `camera_viewport` must read the viewport size as a packed int16 pair while nothing is spoofed
+  (`1920, 1080` on a 1920×1080 client). If the hint does not, the camera object is scanned for a
+  unique pair that does, and that offset is reported as `rediscovered`.
+- `camera_viewport_size` and `visual_engine_dimensions` must be viewport-sized float pairs.
+- `mouse_service_input_object` must point at an object whose class is `InputObject`.
+- `mouse_service_mouse_position` is compared with the real cursor (GetCursorPos + ScreenToClient,
+  4 px tolerance, unique match) while Roblox is the foreground window. If the cursor is elsewhere
+  or the window is not focused, the field is reported as `compiled` with the values it read and a
+  note to rerun focused, because the client does not refresh it without input.

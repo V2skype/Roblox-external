@@ -12,7 +12,7 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{C0A31E6E-6E2B-4D7B-9A1E-6E3E9A1A0B77}</ProjectGuid>
-    <RootNamespace>IlluminatiDriver</RootNamespace>
+    <RootNamespace>MochaDriver</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <TargetVersion>Windows10</TargetVersion>
   </PropertyGroup>

@@ -1,11 +1,11 @@
 #pragma once
 
-// Wire protocol between the optional ILLUMINATI kernel driver and both user-mode sides (the
+// Wire protocol between the optional MOCHA kernel driver and both user-mode sides (the
 // loader's probe and the overlay's memory client). The driver binary is NOT part of this
 // repository, so every consumer must treat "no device / bad reply" as "kernel mode unavailable"
 // rather than assuming the path works.
 //
-// Device object: \Device\Illuminati, user-mode path \\.\Illuminati.
+// Device object: \Device\Mocha, user-mode path \\.\Mocha.
 // All IOCTLs are METHOD_BUFFERED with FILE_ANY_ACCESS.
 //
 //   ping  (0x800)  in  : PingRequest            out : PingReply
@@ -32,7 +32,7 @@
 
 namespace KernelProto {
 
-inline constexpr wchar_t kDeviceName[] = L"\\\\.\\Illuminati";
+inline constexpr wchar_t kDeviceName[] = L"\\\\.\\Mocha";
 inline constexpr uint32_t kRequestMagic = 0x554C4C49;  // 'ILLU'
 inline constexpr uint32_t kReplyMagic = 0x444F4D4B;    // 'KMOD'
 
